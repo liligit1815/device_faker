@@ -847,8 +847,12 @@ export const useOnlineTemplatesStore = defineStore('online-templates', () => {
         )
       }
 
-      configStore.setTemplate(item.name, state.detail.template)
-      await configStore.saveConfig()
+      await configStore.editConfig(() =>
+        configStore.setTemplate(item.name, state.detail.template, {
+          replace: true,
+          create: !existingTemplates[item.name],
+        })
+      )
       toast(t('templates.online.messages.import_success', { name: item.name }))
     } catch (error) {
       if (error !== 'cancel') {

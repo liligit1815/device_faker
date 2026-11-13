@@ -9,13 +9,13 @@
 //! | [`area`] | 可写属性区：私有副本建立、迁移 context 节点、seal |
 //! | [`anon_name`] | 匿名 VMA 命名（`linker_alloc`，含内核能力探测） |
 //! | [`serial`] | `properties_serial` 私有载体 |
-//! | [`inplace`] | 降级路径（原地 COW remap）与 `hide_maps` 卸载 |
+//! | [`inplace`] | 降级路径（原地 COW remap） |
 //! | [`patch`] | 已有属性 patch（Phase 1 + cross-area） |
 //! | [`insert`] | 新属性 trie 插入（按 property context 路由） |
 //! | [`relabel`] | 不可读 context 的 `ContextNode::context_` 改写 |
 //! | [`synth`] | 不可读 context 的进程内合成属性区（S4/S5） |
 //!
-//! 对外只暴露 [`apply_cow_spoof`]、[`apply_unreadable_ctx_synth`]、[`unmap_prop_areas`]。
+//! 对外只暴露 [`apply_cow_spoof`]、[`apply_unreadable_ctx_synth`]。
 
 mod anon_name;
 mod area;
@@ -28,7 +28,6 @@ mod serial;
 mod symbols;
 mod synth;
 
-pub use self::inplace::unmap_prop_areas;
 pub use self::synth::apply_unreadable_ctx_synth;
 
 use std::collections::{HashMap, HashSet};

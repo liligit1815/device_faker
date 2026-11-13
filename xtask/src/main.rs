@@ -33,7 +33,7 @@ enum Commands {
         verbose: bool,
     },
 
-    /// Build device_faker and device_faker_cli
+    /// Build the complete KSU module, resident runtime, recovery service and WebUI
     Build {
         /// Build in release mode (default: false)
         #[clap(short, long, default_value = "false")]
@@ -120,18 +120,32 @@ fn build(release: bool, verbose: bool) -> Result<()> {
     let _ = fs::remove_dir_all(&temp_dir);
     fs::create_dir_all(&temp_dir)?;
 
-    let mut cargo = cargo_ndk();
-    let args = vec!["build", "--target", "aarch64-linux-android"];
-    cargo.args(args);
-    if release {
-        cargo.arg("--release");
-    }
-
+    let mut cargo = Command::new("bash");
+    cargo.arg("scripts/build-android.sh").env(
+        "DF_BUILD_PROFILE",
+        if release { "release" } else { "debug" },
+    );
     if verbose {
-        cargo.arg("--verbose");
+        cargo.env("CARGO_TERM_VERBOSE", "true");
     }
-
-    run_command(&mut cargo, "cargo ndk build")?;
+    run_command(&mut cargo, "Android Rust build")?;
+    // These scripts own the same runtime artifacts used by device probes.
+    // Package creation must fail if either product build fails or is absent.
+    let native_build_type = if release { "Release" } else { "Debug" };
+    run_command(
+        Command::new("bash")
+            .arg("scripts/build-runtime.sh")
+            .env("DF_CMAKE_BUILD_TYPE", native_build_type),
+        "standalone Native build",
+    )?;
+    run_command(
+        Command::new("bash").arg("scripts/build-dex.sh"),
+        "standalone DEX build",
+    )?;
+    run_command(
+        Command::new("bash").arg("scripts/build-identity.sh"),
+        "installation identity service build",
+    )?;
     // TODO(remove-cli): device_faker_cli 已不随模块打包（WebUI 的「ZIP/属性 → 模板」转换
     // 已在 utils/propsToTemplate.ts 纯前端实现，模块运行期也不需要它）。仍保留 crate 作为
     // 开发/排障用的命令行工具（`cargo run -p device_faker_cli -- ...`）。若确认无人再用，
@@ -157,21 +171,92 @@ fn build(release: bool, verbose: bool) -> Result<()> {
             so_source.display()
         );
     }
+    // Source checkouts contain no prebuilt library or generated ABI directory.
+    fs::create_dir_all(temp_dir.join("zygisk"))?;
     file::copy(
         &so_source,
         temp_dir.join("zygisk/arm64-v8a.so"),
         &file::CopyOptions::new().overwrite(true),
     )
     .context("failed to stage zygisk/arm64-v8a.so")?;
+    fs::create_dir_all(temp_dir.join("bin"))?;
+    file::copy(
+        bin_path(release).with_file_name("df_guardian"),
+        temp_dir.join("bin/df_guardian"),
+        &file::CopyOptions::new().overwrite(true),
+    )
+    .context("failed to stage recovery service")?;
+    fs::create_dir_all(temp_dir.join("runtime/arm64-v8a"))?;
+    // Build intermediates and SDK test fixtures must never enter the module.
+    for relative in ["runtime.dex", "arm64-v8a/libdf_runtime.so"] {
+        file::copy(
+            Path::new("artifacts/runtime").join(relative),
+            temp_dir.join("runtime").join(relative),
+            &file::CopyOptions::new().overwrite(true),
+        )
+        .with_context(|| format!("failed to stage resident runtime: {relative}"))?;
+    }
+    fs::create_dir_all(temp_dir.join("identity"))?;
+    file::copy(
+        "artifacts/identity/identity.dex",
+        temp_dir.join("identity/identity.dex"),
+        &file::CopyOptions::new().overwrite(true),
+    )
+    .context("failed to stage installation identity service")?;
+    fs::create_dir_all(temp_dir.join("licenses"))?;
+    for (source, destination) in [
+        ("LICENSE", "LICENSE"),
+        ("runtime/THIRD_PARTY.txt", "THIRD_PARTY.txt"),
+        ("third_party/lsplant/LICENSE", "licenses/LSPlant.txt"),
+        ("third_party/dobby/LICENSE", "licenses/Dobby.txt"),
+        ("third_party/xdl/LICENSE", "licenses/xDL.txt"),
+        (
+            "third_party/lsplant/lsplant/src/main/jni/external/dex_builder/LICENSE",
+            "licenses/DexBuilder.txt",
+        ),
+        (
+            "third_party/lsplant/lsplant/src/main/jni/external/dex_builder/external/parallel_hashmap/LICENSE",
+            "licenses/parallel-hashmap.txt",
+        ),
+    ] {
+        fs::copy(source, temp_dir.join(destination))?;
+    }
+    fs::copy(
+        PathBuf::from(
+            std::env::var_os("ANDROID_NDK_HOME").context("ANDROID_NDK_HOME is required")?,
+        )
+        .join("NOTICE"),
+        temp_dir.join("licenses/NDK-NOTICE.txt"),
+    )
+    .context("failed to retain NDK/LLVM license notices")?;
+    run_command(
+        Command::new("python3")
+            .arg("scripts/package_integrity.py")
+            .arg("prepare")
+            .arg(&temp_dir),
+        "package inventory and validation",
+    )?;
     let build_type = if release { "release" } else { "debug" };
-    let package_path = Path::new("output").join(format!("device_faker-({build_type}).zip"));
+    let package_path = Path::new("output").join(format!("device_faker_ext-({build_type}).zip"));
 
     let local_offset = UtcOffset::from_hms(8, 0, 0).expect("UTC+8 offset should always be valid");
 
     zip_create_from_directory_with_options(&package_path, &temp_dir, |entry_path| {
         let mut options: FileOptions<'_, '_, ()> = FileOptions::default()
             .compression_method(CompressionMethod::Deflated)
-            .compression_level(Some(9));
+            .compression_level(Some(9))
+            .unix_permissions(
+                if entry_path.is_dir()
+                    || entry_path.extension().is_some_and(|ext| ext == "sh")
+                    || entry_path
+                        .file_name()
+                        .is_some_and(|name| name == "df_guardian" || name == "update-binary")
+                {
+                    0o755
+                } else {
+                    0o644
+                },
+            );
 
         if let Some(modified_time) = zip_entry_modified_time(entry_path, local_offset) {
             options = options.last_modified_time(modified_time);
@@ -179,7 +264,14 @@ fn build(release: bool, verbose: bool) -> Result<()> {
 
         options
     })
-    .unwrap();
+    .context("failed to write module ZIP")?;
+    run_command(
+        Command::new("python3")
+            .arg("scripts/package_integrity.py")
+            .arg("verify")
+            .arg(&package_path),
+        "module ZIP verification",
+    )?;
 
     println!("device_faker built successfully: {:?}", package_path);
 
@@ -288,7 +380,9 @@ fn temp_dir(release: bool) -> PathBuf {
 }
 
 fn bin_path(release: bool) -> PathBuf {
-    Path::new("target")
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target"))
         .join("aarch64-linux-android")
         .join(if release { "release" } else { "debug" })
         .join("libzygisk.so")
@@ -298,7 +392,10 @@ fn cargo_ndk() -> Command {
     let mut command = Command::new("cargo");
     command
         .args(["+nightly", "ndk", "--platform", "31", "-t", "arm64-v8a"])
-        .env("RUSTFLAGS", "-C default-linker-libraries");
+        .env(
+            "RUSTFLAGS",
+            "-C default-linker-libraries -C link-arg=-Wl,-z,max-page-size=16384",
+        );
     command
 }
 
@@ -310,7 +407,8 @@ fn build_webui() -> Result<()> {
         command
     };
 
-    run_command(npm().arg("install"), "npm install")?;
+    run_command(npm().arg("ci"), "npm ci")?;
+    run_command(npm().args(["run", "type-check"]), "npm run type-check")?;
     run_command(npm().args(["run", "build"]), "npm run build")?;
 
     Ok(())

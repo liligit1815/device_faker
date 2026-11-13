@@ -71,6 +71,7 @@ import OnlineTemplateLibraryView from '../components/OnlineTemplateLibraryView.v
 import { useConfigStore } from '../stores/config'
 import { useOnlineTemplatesStore } from '../stores/onlineTemplates'
 import { useModalHistory } from '../composables/useModalHistory'
+import { brandLabel } from '../utils/formChoices'
 import { useI18n } from '../utils/i18n'
 import { useLazyMessageBox } from '../utils/elementPlus'
 import { copyTextToClipboard, stringifyTemplatesToToml } from '../utils/templateTransfer'
@@ -115,6 +116,9 @@ const filteredTemplates = computed(() => {
     const searchFields = [
       name,
       template.brand || '',
+      brandLabel(template.brand, t),
+      brandLabel(template.manufacturer, t),
+      template.marketname || '',
       template.model || '',
       template.build_id || '',
       template.device || '',
@@ -213,8 +217,7 @@ async function deleteTemplateConfirm(name: string) {
       }
     )
 
-    configStore.deleteTemplate(name)
-    await configStore.saveConfig()
+    await configStore.editConfig(() => configStore.deleteTemplate(name))
     toast(t('templates.messages.deleted'))
   } catch (e) {
     if (e === 'cancel') return

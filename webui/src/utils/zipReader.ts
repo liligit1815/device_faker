@@ -1,115 +1,164 @@
-/**
- * 最小 ZIP 读取器：只为「从 Magisk 模块 ZIP 里取出 system.prop」这一件事服务。
- *
- * 不依赖设备、不落盘——ZIP 在 WebView 里直接解析，因此不需要把用户的 zip
- * 上传到 /data/local/tmp 再 fork `device_faker_cli`。
- *
- * 支持 stored(0) 与 deflate(8) 两种存储方式（模块 zip 只会用这两种）；
- * ZIP64 直接报错（模块 zip 远不会超过 4 GiB）。
- */
-
-const SIG_EOCD = 0x06054b50
-const SIG_CENTRAL_DIR = 0x02014b50
-const SIG_LOCAL_FILE = 0x04034b50
-const EOCD_MIN_SIZE = 22
-const MAX_COMMENT = 0xffff
-
-const METHOD_STORED = 0
-const METHOD_DEFLATE = 8
-
+/** Bounded ZIP reader for a single system.prop. Unrelated entries are never inflated. */
+export const MAX_ZIP_BYTES = 32 * 1024 * 1024
+export const MAX_PROP_BYTES = 1024 * 1024
+const MAX_ENTRIES = 4096
 export interface ZipEntry {
-  /** 归档内路径（正斜杠分隔），目录以 `/` 结尾 */
   name: string
-  /** 解压后的原始字节 */
   data: Uint8Array
 }
-
-function findEndOfCentralDirectory(view: DataView): number {
-  const minOffset = Math.max(0, view.byteLength - EOCD_MIN_SIZE - MAX_COMMENT)
-  for (let offset = view.byteLength - EOCD_MIN_SIZE; offset >= minOffset; offset -= 1) {
-    if (view.getUint32(offset, true) === SIG_EOCD) {
-      return offset
-    }
-  }
-  throw new Error('not a ZIP archive (missing end of central directory)')
+export function checkZipSize(size: number) {
+  if (!Number.isSafeInteger(size) || size < 22 || size > MAX_ZIP_BYTES)
+    throw new Error('ZIP 大小必须在 22 字节至 32 MiB 之间')
 }
-
-async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('this WebView cannot inflate deflate entries (no DecompressionStream)')
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff
+  for (const byte of bytes) {
+    crc ^= byte
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1))
   }
-
-  const stream = new Blob([data as unknown as BlobPart])
-    .stream()
+  return (crc ^ 0xffffffff) >>> 0
+}
+async function inflate(data: Uint8Array<ArrayBuffer>, expected: number): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') throw new Error('当前 WebView 不支持 ZIP 解压')
+  let offset = 0
+  // Small compressed chunks bound decompressor buffering before the output limit is checked.
+  const reader = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      if (offset >= data.length) {
+        controller.close()
+        return
+      }
+      const end = Math.min(offset + 1024, data.length)
+      controller.enqueue(data.subarray(offset, end))
+      offset = end
+    },
+  })
     .pipeThrough(new DecompressionStream('deflate-raw'))
-  return new Uint8Array(await new Response(stream).arrayBuffer())
-}
-
-/**
- * 读取 ZIP 全部条目（按中央目录顺序）。目录条目会被跳过。
- */
-export async function readZipEntries(buffer: ArrayBuffer): Promise<ZipEntry[]> {
-  const view = new DataView(buffer)
-  const bytes = new Uint8Array(buffer)
-  const eocd = findEndOfCentralDirectory(view)
-
-  const totalEntries = view.getUint16(eocd + 10, true)
-  const centralDirSize = view.getUint32(eocd + 12, true)
-  const centralDirOffset = view.getUint32(eocd + 16, true)
-
-  if (totalEntries === 0xffff || centralDirSize === 0xffffffff || centralDirOffset === 0xffffffff) {
-    throw new Error('ZIP64 archives are not supported')
+    .getReader()
+  const chunks: Uint8Array[] = []
+  let length = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      length += value.length
+      if (length > MAX_PROP_BYTES || length > expected)
+        throw new Error('system.prop 解压大小超过限制或与目录不符')
+      chunks.push(value)
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
-
-  const decoder = new TextDecoder()
-  const entries: ZipEntry[] = []
-  let cursor = centralDirOffset
-
-  for (let index = 0; index < totalEntries; index += 1) {
-    if (view.getUint32(cursor, true) !== SIG_CENTRAL_DIR) {
-      throw new Error('corrupted ZIP (bad central directory signature)')
+  const result = new Uint8Array(length)
+  offset = 0
+  for (const chunk of chunks) {
+    result.set(chunk, offset)
+    offset += chunk.length
+  }
+  return result
+}
+export async function readZipEntries(buffer: ArrayBuffer): Promise<ZipEntry[]> {
+  checkZipSize(buffer.byteLength)
+  const view = new DataView(buffer),
+    bytes = new Uint8Array(buffer)
+  const fail = () => {
+    throw new Error('ZIP 目录或文件头损坏')
+  }
+  const bounds = (offset: number, length: number, end = buffer.byteLength) => {
+    if (offset < 0 || length < 0 || offset + length > end) fail()
+  }
+  let eocd = -1
+  for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 22 - 65535); offset--)
+    if (
+      view.getUint32(offset, true) === 0x06054b50 &&
+      offset + 22 + view.getUint16(offset + 20, true) === bytes.length
+    ) {
+      eocd = offset
+      break
     }
-
-    const method = view.getUint16(cursor + 10, true)
-    const compressedSize = view.getUint32(cursor + 20, true)
-    const nameLength = view.getUint16(cursor + 28, true)
-    const extraLength = view.getUint16(cursor + 30, true)
-    const commentLength = view.getUint16(cursor + 32, true)
-    const localOffset = view.getUint32(cursor + 42, true)
+  if (eocd < 0) fail()
+  const count = view.getUint16(eocd + 10, true),
+    size = view.getUint32(eocd + 12, true),
+    start = view.getUint32(eocd + 16, true)
+  if (
+    view.getUint16(eocd + 4, true) ||
+    view.getUint16(eocd + 6, true) ||
+    view.getUint16(eocd + 8, true) !== count ||
+    count > MAX_ENTRIES ||
+    size === 0xffffffff ||
+    start === 0xffffffff
+  )
+    throw new Error('不支持多卷、ZIP64 或超过 4096 个条目的 ZIP')
+  bounds(start, size, eocd)
+  if (start + size !== eocd) fail()
+  let cursor = start
+  const targets: {
+    name: string
+    offset: number
+    compressed: number
+    expanded: number
+    method: number
+    flags: number
+    crc: number
+  }[] = []
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  for (let index = 0; index < count; index++) {
+    bounds(cursor, 46, eocd)
+    if (view.getUint32(cursor, true) !== 0x02014b50) fail()
+    const nameLength = view.getUint16(cursor + 28, true),
+      extra = view.getUint16(cursor + 30, true),
+      comment = view.getUint16(cursor + 32, true)
+    bounds(cursor, 46 + nameLength + extra + comment, eocd)
     const name = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLength))
-
-    cursor += 46 + nameLength + extraLength + commentLength
-
-    if (name.endsWith('/')) {
-      continue
+    if (name.includes('\0')) fail()
+    if (name.replace(/\\/g, '/').split('/').pop()?.toLowerCase() === 'system.prop') {
+      if (targets.length) throw new Error('ZIP 包含多个 system.prop，请只保留一个')
+      if (view.getUint16(cursor + 34, true)) fail()
+      targets.push({
+        name,
+        offset: view.getUint32(cursor + 42, true),
+        compressed: view.getUint32(cursor + 20, true),
+        expanded: view.getUint32(cursor + 24, true),
+        method: view.getUint16(cursor + 10, true),
+        flags: view.getUint16(cursor + 8, true),
+        crc: view.getUint32(cursor + 16, true),
+      })
     }
-
-    if (view.getUint32(localOffset, true) !== SIG_LOCAL_FILE) {
-      throw new Error(`corrupted ZIP (bad local header for ${name})`)
-    }
-
-    // 本地头里的 name/extra 长度可能与中央目录不同，必须按本地头重新算数据偏移。
-    const localNameLength = view.getUint16(localOffset + 26, true)
-    const localExtraLength = view.getUint16(localOffset + 28, true)
-    const dataOffset = localOffset + 30 + localNameLength + localExtraLength
-    const raw = bytes.subarray(dataOffset, dataOffset + compressedSize)
-
-    let data: Uint8Array
-    if (method === METHOD_STORED) {
-      data = raw
-    } else if (method === METHOD_DEFLATE) {
-      data = await inflateRaw(raw)
-    } else {
-      throw new Error(`unsupported compression method ${method} in ${name}`)
-    }
-
+    cursor += 46 + nameLength + extra + comment
+  }
+  if (cursor !== eocd) fail()
+  const entries: ZipEntry[] = []
+  for (const target of targets) {
+    const { offset, compressed, expanded, method, flags, crc, name } = target
+    if (expanded > MAX_PROP_BYTES || compressed > MAX_ZIP_BYTES)
+      throw new Error('system.prop 不能超过 1 MiB')
+    if (flags & 0x41 || ![0, 8].includes(method)) throw new Error('不支持加密或此压缩格式')
+    bounds(offset, 30, start)
+    if (
+      view.getUint32(offset, true) !== 0x04034b50 ||
+      view.getUint16(offset + 6, true) !== flags ||
+      view.getUint16(offset + 8, true) !== method
+    )
+      fail()
+    const nameLength = view.getUint16(offset + 26, true),
+      extra = view.getUint16(offset + 28, true)
+    bounds(offset, 30 + nameLength + extra, start)
+    if (decoder.decode(bytes.subarray(offset + 30, offset + 30 + nameLength)) !== name) fail()
+    if (
+      !(flags & 8) &&
+      (view.getUint32(offset + 14, true) !== crc ||
+        view.getUint32(offset + 18, true) !== compressed ||
+        view.getUint32(offset + 22, true) !== expanded)
+    )
+      fail()
+    const dataOffset = offset + 30 + nameLength + extra
+    bounds(dataOffset, compressed, start)
+    const raw = bytes.subarray(dataOffset, dataOffset + compressed)
+    const data = method === 0 ? raw : await inflate(raw, expanded)
+    if (data.length !== expanded || crc32(data) !== crc)
+      throw new Error('system.prop 长度或 CRC 校验失败')
     entries.push({ name, data })
   }
-
   return entries
 }
-
-/**
- * 按「先根后子、同级按归档顺序」的深度优先顺序找第一个匹配条目，
- * 与 device_faker_cli 的「解压到临时目录后 WalkDir 遍历」顺序一致。
- */

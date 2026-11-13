@@ -46,13 +46,13 @@ import {
   packageDisplayName,
   packageInstanceKey,
   parsePackageUser,
-  runtimeConfigKeys,
 } from '../utils/package'
 import type { InstalledApp } from '../types'
 
 type FilterType = 'all' | 'configured'
 type AppListItem = InstalledApp & {
   configured: boolean
+  pending: boolean
   /** 该实例本身没有自有配置，只是回退命中主应用的裸包名条目（分身常见） */
   inherited: boolean
   /** 预计算的小写包名/应用名,避免每次键入搜索词都对全量列表做 toLowerCase */
@@ -81,6 +81,7 @@ function buildListEntry(
     ...app,
     appName,
     configured,
+    pending: !configured && !!configStore.resolvePackageMatchesFor(app.packageName),
     inherited,
     pkgLower: app.packageName.toLowerCase(),
     nameLower: appName.toLowerCase(),
@@ -182,11 +183,7 @@ const configuredPackageState = computed(() => {
 })
 
 function isConfiguredPackage(packageName: string) {
-  // 与 Rust 一致：配置项须精确命中 runtime 查找键（base@userId 或裸 base）。
-  // 禁止把 @0/@998/@999 归一化后互相认成已配置。
-  return runtimeConfigKeys(packageName).some((key) =>
-    configuredPackageState.value.exactPackages.has(key)
-  )
+  return configStore.isPackageConfigured(packageName)
 }
 
 function isInstalledPackage(packageName: string) {
@@ -201,7 +198,7 @@ function getResolvedPackageInfo(packageName: string) {
 
 /**
  * 该实例是否只是「回退命中主应用的裸包名条目」（自身没有自有配置）。
- * 例：分身 com.app@999 只配了裸 com.app 时 → true（运行时确实继承主应用配置）。
+ * 例：分身 com.app@999 只配了裸 com.app 时 → true（仅为候选，仍需当前用户绑定）。
  */
 function isInheritedConfig(packageName: string): boolean {
   const matches = configStore.resolvePackageMatchesFor(packageName)
@@ -263,7 +260,8 @@ const allApps = computed<AppListItem[]>(() => {
       versionCode: resolvedInfo?.versionCode ?? existingApp?.versionCode ?? 0,
       installed,
       isSystem: existingApp?.isSystem ?? resolvedInfo?.isSystem ?? app.isSystem,
-      configured: true,
+      configured: isConfiguredPackage(displayName),
+      pending: !isConfiguredPackage(displayName),
       inherited: isInheritedConfig(displayName),
       pkgLower: displayName.toLowerCase(),
       nameLower: (resolvedInfo?.appName || existingApp?.appName || displayName).toLowerCase(),

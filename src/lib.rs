@@ -1,20 +1,35 @@
 #[cfg(target_os = "android")]
 mod atexit;
+mod authenticated_frame;
+mod bounded_command;
+mod build_values;
 mod companion;
 mod config;
 mod cow_props;
+#[allow(dead_code)]
+mod diagnostic_report;
 #[cfg(target_os = "android")]
 mod fg_observer;
 #[cfg(target_os = "android")]
 mod file_logger;
+mod foreground_identity;
+mod foreground_snapshot;
+mod framing;
+mod global_android;
+mod global_session;
 mod hooks;
+mod identity;
+mod process_identity;
+mod profile_broker;
+mod profile_snapshot;
+mod profile_storage;
 mod prop_backend;
+mod runtime;
+mod runtime_profile;
+mod session_policy;
+mod session_storage;
 
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::Path,
-};
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
 use companion::{handle_companion_request, spoof_system_props_via_companion};
@@ -27,8 +42,6 @@ use zygisk_api::{
     api::{V4, ZygiskApi, v4::ZygiskOption},
     raw::ZygiskRaw,
 };
-
-const CONFIG_PATH: &str = "/data/adb/device_faker/config/config.toml";
 
 /// 版本 banner 用的构建标识：`v1.6.0 (16e269f, built 2026-10-31 04:28:53 +08:00)`。
 ///
@@ -83,7 +96,9 @@ fn format_epoch_local(_epoch: &str) -> Option<String> {
 }
 
 #[derive(Default)]
-struct MyModule;
+struct MyModule {
+    runtime: std::cell::RefCell<runtime::RuntimeState>,
+}
 
 impl ZygiskModule for MyModule {
     type Api = V4;
@@ -107,10 +122,19 @@ impl ZygiskModule for MyModule {
     fn post_app_specialize(
         &self,
         mut api: ZygiskApi<V4>,
-        _env: EnvUnowned,
+        mut env: EnvUnowned,
         _args: &<V4 as ZygiskRaw>::AppSpecializeArgs,
     ) {
-        api.set_option(ZygiskOption::DlCloseModuleLibrary);
+        let result = self.runtime.borrow_mut().install(&mut env);
+        self.runtime
+            .borrow_mut()
+            .publish_diagnostics(result.is_ok());
+        if let Err(error) = result {
+            error!("Resident runtime installation failed: {error:#}");
+        }
+        if !self.runtime.borrow().must_remain_loaded() {
+            api.set_option(ZygiskOption::DlCloseModuleLibrary);
+        }
     }
 
     fn pre_server_specialize(
@@ -131,6 +155,11 @@ impl MyModule {
         args: &mut <V4 as ZygiskRaw>::AppSpecializeArgs,
     ) -> anyhow::Result<()> {
         let result = self.do_handle_app_specialize(api, env, args);
+        self.runtime.borrow_mut().record_preparation(result.is_ok());
+
+        if !self.runtime.borrow().must_remain_loaded() {
+            api.set_option(ZygiskOption::DlCloseModuleLibrary);
+        }
 
         // 在 pre_app_specialize 退出前统一 flush，确保 on_load + specialize 期间
         // 产生的所有日志都能发给 companion 落盘。
@@ -153,86 +182,82 @@ impl MyModule {
         let user_id = Self::extract_android_user_id(args);
         let package_with_user = format!("{package_name}@{user_id}");
 
-        // companion 侧现在自己管理会话状态和恢复逻辑；
-        // Zygisk 模块侧不再需要跨应用恢复（ACTIVE_RESET_SESSION 已移除）。
-
-        let config = match load_config() {
-            Ok(Some(cfg)) => cfg,
-            Ok(None) => {
-                api.set_option(ZygiskOption::DlCloseModuleLibrary);
-                return Ok(());
-            }
-            Err(err) => {
-                error!("Failed to load config: {err:#}");
-                api.set_option(ZygiskOption::DlCloseModuleLibrary);
-                return Ok(());
-            }
+        let uid = u32::try_from(*args.uid).context("invalid specialization UID")?;
+        let target = profile_snapshot::Target {
+            package: package_name.clone(),
+            user: user_id,
+            uid,
         };
-
-        configure_log_level(config.debug);
-
-        if config.debug {
-            info!(
-                "Config loaded with {} apps and {} templates",
-                config.apps.len(),
-                config.templates.len()
+        if target.validate().is_err() {
+            api.set_option(ZygiskOption::DlCloseModuleLibrary);
+            return Ok(());
+        }
+        let response = companion::send_companion_command(
+            api,
+            &companion::CompanionRequest::Profile(target.clone()),
+        )?;
+        anyhow::ensure!(response.status == 0, "application profile unavailable");
+        let snapshot = response
+            .profile
+            .context("missing application profile snapshot")?;
+        snapshot.validate(&target)?;
+        let debug = snapshot.debug;
+        configure_log_level(debug);
+        if debug && snapshot.template_conflicts > 1 {
+            warn!(
+                "Application has {} conflicting templates; first matching template wins",
+                snapshot.template_conflicts
             );
         }
-
-        // 同一包名被多个模板声明时，只有书写顺序最先的那个生效，其余被静默丢弃。
-        // 这是最常见的「配了 A 机型却生效了 B 机型」成因，必须留痕。
-        // 注意：非 debug 下日志级别为 Off，此告警只在 debug = true 时落盘；
-        // 用户侧的主要提示在 WebUI（保存/列表处）。
-        if config.debug {
-            for key in [package_with_user.as_str(), package_name.as_str()] {
-                let claimants = config.conflicting_templates_for_package(key);
-                if claimants.len() > 1 {
-                    warn!(
-                        "Package {key} is claimed by {} templates [{}]; only '{}' takes effect, \
-                         the rest are silently ignored. Assign a package to at most one template.",
-                        claimants.len(),
-                        claimants.join(", "),
-                        claimants[0]
-                    );
-                }
-            }
-        }
-
-        let merged = config
-            .get_merged_config(&package_with_user)
-            .or_else(|| config.get_merged_config(&package_name));
-
-        let Some(merged) = merged else {
-            if config.debug {
-                info!("App {package_name} (user {user_id}) not in config, unloading module");
-            }
+        let Some(merged) = snapshot.merged else {
             api.set_option(ZygiskOption::DlCloseModuleLibrary);
             return Ok(());
         };
+        self.runtime.borrow_mut().begin_diagnostics(
+            &args.app_data_dir.to_string(),
+            snapshot.revision.as_deref().unwrap_or_default(),
+            !merged.runtime.is_empty(),
+        );
+        // Only this application's immutable, authenticated input enters the child.
+        if debug {
+            info!(
+                "Application profile revision {}",
+                snapshot.revision.as_deref().unwrap_or("unavailable")
+            );
+        }
 
         if merged.force_denylist_unmount {
             api.set_option(ZygiskOption::ForceDenylistUnmount);
-            if config.debug {
+            if debug {
                 info!("Force denylist unmount enabled for {package_name}");
             }
         }
 
         // ── 统一执行流（按需调度）──────────────────────────────────────────
-        // ① JNI 字段覆写（始终执行）
-        hook_build_fields(env, &merged)?;
-        if config.debug {
+        // Resolve precedence once, before any Java or native mutation.
+        let (prop_map, explicit_props) = Config::build_merged_property_map_with_explicit(&merged);
+        build_values::sdk_int(&prop_map).map_err(anyhow::Error::msg)?;
+        self.runtime.borrow_mut().prepare(
+            api,
+            env,
+            &merged.runtime,
+            &args.app_data_dir.to_string(),
+        )?;
+        // ① JNI fields consume the same final values as the native property engine.
+        hook_build_fields(env, &prop_map)?;
+        if debug {
             info!("Build fields faked successfully");
         }
 
-        // ①-bis 清除 /proc/self/maps 中匹配模式的属性映射（anti-detection）
-        if !merged.hide_maps.is_empty() {
-            cow_props::unmap_prop_areas(&merged.hide_maps);
+        // Legacy hide_maps removed memory still referenced by bionic and apps.
+        // Accept old configuration for migration, but never unmap these areas.
+        if merged.ignored_hide_maps {
+            warn!("Legacy hide_maps is disabled: cached property pointers must remain valid");
         }
 
         // ② COW 属性伪造（per-process，覆盖 native 读取，零模块驻留）
-        //    companion_resetprop = true 时跳过 COW，全部交给 companion resetprop（全局生效）
-        let (prop_map, explicit_props) = Config::build_merged_property_map_with_explicit(&merged);
-        if config.debug {
+        //    companion_resetprop = true adds a global companion session to COW.
+        if debug {
             info!(
                 "Property map: {} entries ({} explicit custom_props)",
                 prop_map.len(),
@@ -241,6 +266,7 @@ impl MyModule {
         }
 
         if merged.companion_resetprop {
+            self.runtime.borrow_mut().global_requested();
             // 全属性走 companion resetprop（getprop 和进程内读取一致）。
             //
             // 同时在进程内做一遍 COW（hybrid）：
@@ -252,8 +278,12 @@ impl MyModule {
             //   3. COW 克隆会把被克隆节点的 `context_` 改写成 app 可读 context
             //      （见 `PropBackend::repoint_area_and_relabel`），否则 bionic 在
             //      specialize 后的 SELinux 复查会 munmap 掉克隆（真机实测）。
-            // 全局与进程内写的是同一批值，getprop 与进程内读取仍然一致。
-            let _ = cow_props::apply_cow_spoof(&prop_map, &explicit_props);
+            // 全局请求异步登记，由完整前台集合仲裁；冲突时全局保留真值。
+            // 进程内 COW 已生效不代表全局 resetprop 已被激活。
+            match cow_props::apply_cow_spoof(&prop_map, &explicit_props) {
+                Ok(unfound) => self.runtime.borrow_mut().property_issues(unfound.len()),
+                Err(_) => self.runtime.borrow_mut().property_issues(1),
+            }
 
             let delete_props = Config::build_delete_props_list(&merged);
             if !prop_map.is_empty() || !delete_props.is_empty() || merged.dpi.is_some() {
@@ -262,14 +292,15 @@ impl MyModule {
                     &prop_map,
                     &explicit_props,
                     &delete_props,
-                    &package_name,
+                    &package_with_user,
                     merged.dpi,
-                    config.debug,
+                    debug,
                 ) {
                     error!("Companion resetprop (full) failed: {e:?}");
-                } else if config.debug {
+                    self.runtime.borrow_mut().property_issues(1);
+                } else if debug {
                     info!(
-                        "Companion resetprop (full): {} set + {} delete for {package_name}",
+                        "Companion resetprop registered: {} set + {} delete for {package_name}",
                         prop_map.len(),
                         delete_props.len()
                     );
@@ -284,9 +315,14 @@ impl MyModule {
                 Ok(unfound) => unfound,
                 Err(e) => {
                     error!("COW spoof failed: {e:?}");
+                    self.runtime.borrow_mut().property_issues(1);
                     Vec::new()
                 }
             };
+
+            self.runtime
+                .borrow_mut()
+                .property_issues(unfound_props.len());
 
             for (key, value) in &unfound_props {
                 warn!(
@@ -297,6 +333,9 @@ impl MyModule {
             }
 
             let delete_props = Config::build_delete_props_list(&merged);
+            self.runtime
+                .borrow_mut()
+                .property_issues(delete_props.len());
             for key in &delete_props {
                 warn!(
                     "Strict COW cannot delete '{key}' for {package_name}; \
@@ -307,6 +346,7 @@ impl MyModule {
             // dpi 与属性伪装无关（companion 经 wm density 修改全局 settings），
             // 配置了仍走 companion。
             if merged.dpi.is_some() {
+                self.runtime.borrow_mut().global_requested();
                 let empty: HashMap<String, String> = HashMap::new();
                 let no_explicit: HashSet<String> = HashSet::new();
                 if let Err(e) = spoof_system_props_via_companion(
@@ -314,13 +354,14 @@ impl MyModule {
                     &empty,
                     &no_explicit,
                     &[],
-                    &package_name,
+                    &package_with_user,
                     merged.dpi,
-                    config.debug,
+                    debug,
                 ) {
                     error!("Companion dpi failed: {e:?}");
-                } else if config.debug {
-                    info!("Companion dpi applied for {package_name}");
+                    self.runtime.borrow_mut().property_issues(1);
+                } else if debug {
+                    info!("Companion dpi request registered for {package_name}");
                 }
             }
         }
@@ -331,14 +372,12 @@ impl MyModule {
         //   跳过。这里对 custom_props 里**显式**写出的这类 key，在进程内合成匿名
         //   属性区并挂到对应 context 节点，使 SystemProperties.get 在本进程可见。
         //   两种模式都执行：它只补「本进程永远读不到」的缺口，不改任何真实映射。
-        if let Err(e) =
-            cow_props::apply_unreadable_ctx_synth(&prop_map, &explicit_props, &merged.hide_maps)
-        {
+        if let Err(e) = cow_props::apply_unreadable_ctx_synth(&prop_map, &explicit_props) {
+            self.runtime.borrow_mut().property_issues(1);
             warn!("Unreadable-context property synth failed: {e:#}");
         }
 
-        // ③ DlClose（始终执行）
-        api.set_option(ZygiskOption::DlCloseModuleLibrary);
+        // Resident hook targets retain both libraries through process exit.
         Ok(())
     }
 
@@ -379,17 +418,6 @@ impl MyModule {
             .resolve::<ThrowRuntimeExAndDefault>();
         Ok(result)
     }
-}
-
-fn load_config() -> anyhow::Result<Option<Config>> {
-    if !Path::new(CONFIG_PATH).exists() {
-        return Ok(None);
-    }
-
-    let config_content = fs::read_to_string(CONFIG_PATH)
-        .with_context(|| format!("Failed to read config at {CONFIG_PATH}"))?;
-    let config = Config::from_toml(&config_content)?;
-    Ok(Some(config))
 }
 
 fn configure_log_level(debug_enabled: bool) {

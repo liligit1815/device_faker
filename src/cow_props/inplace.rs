@@ -1,4 +1,4 @@
-//! 降级路径：原地 COW remap（`PropBackend::resolve` 失败时）与 `hide_maps` 卸载。
+//! 降级路径：原地 COW remap（`PropBackend::resolve` 失败时）。
 
 use std::cell::RefCell;
 
@@ -96,50 +96,6 @@ pub(super) fn ensure_prop_area_private(
         end = mapping.end
     );
     Ok(())
-}
-
-/// munmap `/dev/__properties__/*` 中路径匹配指定模式的映射（`hide_maps` 配置项）。
-/// 这些属性值为空，munmap 不影响任何功能。
-///
-/// **不会**卸载任何真实属性区映射（真实映射保留，副本另行建立）；
-/// 这里只处理用户显式配置的 `hide_maps` 模式。因此被 `hide_maps` 清掉的区不会再
-/// 参与后续克隆（`collect_prop_area_mappings` 已看不到它），行为与改动前一致。
-pub fn unmap_prop_areas(patterns: &[String]) {
-    if patterns.is_empty() {
-        return;
-    }
-
-    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
-        return;
-    };
-
-    for line in maps.lines() {
-        if !line.contains("/dev/__properties__/") {
-            continue;
-        }
-        if !patterns.iter().any(|p| line.contains(p.as_str())) {
-            continue;
-        }
-
-        let mut ws = line.split_whitespace();
-        let Some(range) = ws.next() else { continue };
-
-        let Some((start_s, end_s)) = range.split_once('-') else {
-            continue;
-        };
-        let Ok(start) = usize::from_str_radix(start_s, 16) else {
-            continue;
-        };
-        let Ok(end) = usize::from_str_radix(end_s, 16) else {
-            continue;
-        };
-
-        let size = end - start;
-        let ret = unsafe { libc::munmap(start as *mut libc::c_void, size) };
-        if ret == 0 {
-            info!("Unmapped prop area: {range}");
-        }
-    }
 }
 
 /// 清空本线程的原地 COW 范围缓存（一次 Apply 结束后调用）。

@@ -38,7 +38,15 @@ check_zygisk() {
 
 check_zygisk
 
-CONFIG_DIR="/data/adb/device_faker/config"
+[ "$KSU" = "true" ] || abort "! This fork requires KernelSU"
+[ "$ARCH" = "arm64" ] || abort "! This development build supports arm64 only"
+[ "$API" -ge 31 ] || abort "! This development build requires Android 12/API 31 or newer"
+[ -s "$MODPATH/runtime/runtime.dex" ] || abort "! Missing standalone runtime DEX"
+[ -s "$MODPATH/runtime/arm64-v8a/libdf_runtime.so" ] || abort "! Missing standalone runtime library"
+[ -s "$MODPATH/bin/df_guardian" ] || abort "! Missing global recovery supervisor"
+[ -s "$MODPATH/identity/identity.dex" ] || abort "! Missing installation identity service"
+
+CONFIG_DIR="/data/adb/device_faker_ext/config"
 CONFIG_FILE="$CONFIG_DIR/config.toml"
 
 chooseport() {
@@ -56,7 +64,7 @@ chooseport() {
 
 tr_print "- 安装 Device Faker 模块" "- Installing Device Faker module"
 mkdir -p "$CONFIG_DIR"
-chmod 755 "$CONFIG_DIR"
+chmod 700 "$CONFIG_DIR" /data/adb/device_faker_ext
 
 SHOULD_COPY_CONFIG=true
 
@@ -72,7 +80,7 @@ if [ -f "$CONFIG_FILE" ]; then
         BACKUP_FILE="$CONFIG_DIR/$(date +%Y%m%d_%H%M%S)_config.toml.bak"
         tr_print "- 备份旧配置到: $BACKUP_FILE" "- Backup saved to: $BACKUP_FILE"
         cp -f "$CONFIG_FILE" "$BACKUP_FILE"
-        chmod 644 "$CONFIG_FILE" "$BACKUP_FILE"
+        chmod 600 "$CONFIG_FILE" "$BACKUP_FILE"
         chcon u:object_r:system_file:s0 "$CONFIG_FILE" "$BACKUP_FILE" 2>/dev/null || true
     else
         tr_print "- 已选择：使用现有配置" "- Selected: keep existing config"
@@ -82,7 +90,7 @@ fi
 
 if [ "$SHOULD_COPY_CONFIG" = true ]; then
     cp -f "$MODPATH/config.toml" "$CONFIG_FILE"
-    chmod 644 "$CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
     chcon u:object_r:system_file:s0 "$CONFIG_FILE" 2>/dev/null || true
 fi
 
@@ -91,11 +99,13 @@ chcon u:object_r:system_file:s0 "$CONFIG_DIR" 2>/dev/null || true
 rm -f "$MODPATH/config.toml"
 
 tr_print "- 配置文件位置: $CONFIG_FILE" "- Config file location: $CONFIG_FILE"
-tr_print "- 编辑配置文件添加需要伪装的应用" "- Edit config file to add apps for spoofing"
-tr_print "- 修改配置后无需重启，仅需重启对应应用" "- No reboot needed, just restart the target app"
+tr_print "- 在 WebUI 选择应用并保存，绑定当前用户和应用签名" "- Select apps and save in WebUI to bind their user and signing identity"
+tr_print "- 旧配置需保存后生效；身份不匹配时不会应用档案" "- Save legacy profiles to activate them; identity mismatches keep profiles inactive"
+tr_print "- 保存后先强行停止目标应用，再打开；全部进程退出后切换档案" "- After saving, force stop and reopen target apps; profiles switch after all processes exit"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm_recursive "$MODPATH/zygisk" 0 0 0755 0644
+set_perm "$MODPATH/bin/df_guardian" 0 0 0755
 # TODO(remove-cli): device_faker_cli 已不随模块打包（WebUI 转换已纯前端实现）。
 # 若确认无人再手动使用，可连同 device_faker_cli/ crate 一起删除。
 

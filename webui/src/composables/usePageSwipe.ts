@@ -96,8 +96,7 @@ export function usePageSwipe(opts: {
   let pointerStartTime = 0
   let pointerIntent: SwipeIntent = null
   let suppressClickUntil = 0
-  let dragLastX = 0
-  let dragLastTime = 0
+  let dragOriginX = 0
 
   // .page-track 是 App.vue 模板中的静态节点，缓存引用避免 pointermove 等高频路径
   // 每帧执行 querySelector；仅在缓存节点脱离文档（HMR/重挂载）时重新查询。
@@ -118,7 +117,7 @@ export function usePageSwipe(opts: {
   function applyDragTransform(offsetPx: number) {
     const track = getTrack()
     if (!track) return
-    const translateX = -(targetIndex * pageStageWidth.value) + offsetPx
+    const translateX = dragOriginX + offsetPx
     track.style.transform = `translate3d(${translateX}px, 0, 0)`
   }
 
@@ -145,21 +144,18 @@ export function usePageSwipe(opts: {
   }
 
   function resetSwipeTracking(pointerId: number | null = activePointerId.value) {
-    releaseSwipeCapture(pointerId)
     activePointerId.value = null
     isSwipeDragging.value = false
     pointerIntent = null
+    releaseSwipeCapture(pointerId)
   }
 
   function cancelPendingSettle() {
-    const track = getTrack()
-    if (track && pendingSettleCleanup) {
-      pendingSettleCleanup()
-      pendingSettleCleanup = null
-    }
+    pendingSettleCleanup?.()
   }
 
   function settleTo(newIndex: number) {
+    resetSwipeTracking()
     const track = getTrack()
     if (!track) return
 
@@ -168,16 +164,22 @@ export function usePageSwipe(opts: {
     track.style.transition = `transform ${SETTLE_DURATION_MS}ms ${SETTLE_EASING}`
     track.style.transform = `translate3d(${-(newIndex * pageStageWidth.value)}px, 0, 0)`
 
-    const onEnd = (e: TransitionEvent) => {
-      if (e.propertyName !== 'transform') return
-      pendingSettleCleanup = null
-      track.style.transition = ''
-    }
-    track.addEventListener('transitionend', onEnd, { once: true })
-    pendingSettleCleanup = () => {
+    const detach = () => {
+      clearTimeout(timer)
       track.removeEventListener('transitionend', onEnd)
+      pendingSettleCleanup = null
+    }
+    const finish = () => {
+      detach()
       track.style.transition = ''
     }
+    const onEnd = (e: TransitionEvent) => {
+      if (e.target === track && e.propertyName === 'transform') finish()
+    }
+    // A zero-distance transition, cancellation or hidden WebView may emit no end event.
+    const timer = setTimeout(finish, SETTLE_DURATION_MS + 80)
+    track.addEventListener('transitionend', onEnd)
+    pendingSettleCleanup = detach
 
     // Sync state immediately — don't wait for transitionend
     const targetPage = PAGE_ORDER[newIndex]
@@ -190,25 +192,14 @@ export function usePageSwipe(opts: {
     if (event.button !== 0 || activePointerId.value !== null) return
     if (shouldIgnoreSwipeTarget(event.target)) return
 
-    // Abort any in-flight settle
-    const track = getTrack()
-    cancelPendingSettle()
-    if (track) {
-      const currentTransform = getComputedStyle(track).transform
-      track.style.transition = ''
-      if (currentTransform && currentTransform !== 'none') {
-        track.style.transform = currentTransform
-      }
-    }
-
+    // Do not interrupt settling until horizontal intent is known. A vertical
+    // scroll or tap must never freeze the track between two pages.
     targetIndex = getActiveIndex()
     activePointerId.value = event.pointerId
     pointerStartX = event.clientX
     pointerStartY = event.clientY
     pointerStartTime = event.timeStamp
     pointerIntent = null
-    dragLastX = event.clientX
-    dragLastTime = event.timeStamp
     isSwipeDragging.value = false
     primeNeighborPages(targetIndex)
   }
@@ -225,6 +216,18 @@ export function usePageSwipe(opts: {
       if (absX < SWIPE_LOCK_DISTANCE_PX && absY < SWIPE_LOCK_DISTANCE_PX) return
 
       if (absX > absY * SWIPE_LOCK_AXIS_RATIO) {
+        const track = getTrack()
+        if (!track) {
+          resetSwipeTracking()
+          return
+        }
+        const transform = window.getComputedStyle(track).transform
+        dragOriginX =
+          transform && transform !== 'none'
+            ? new DOMMatrixReadOnly(transform).m41
+            : -(targetIndex * pageStageWidth.value)
+        cancelPendingSettle()
+        track.style.transition = ''
         pointerIntent = 'horizontal'
         isSwipeDragging.value = true
         pageStageRef.value?.setPointerCapture?.(event.pointerId)
@@ -237,14 +240,6 @@ export function usePageSwipe(opts: {
 
     if (pointerIntent !== 'horizontal') return
 
-    const now = window.performance.now()
-    const elapsed = now - dragLastTime
-    if (elapsed > 0) {
-      // Track per-frame velocity for future use
-      void ((event.clientX - dragLastX) / elapsed)
-    }
-    dragLastX = event.clientX
-    dragLastTime = now
     applyDragTransform(clampSwipeOffset(deltaX))
     event.preventDefault()
   }
@@ -276,14 +271,25 @@ export function usePageSwipe(opts: {
       }
     }
 
+    const wasDragging = pointerIntent === 'horizontal'
     resetSwipeTracking(event.pointerId)
-    settleTo(newIndex)
+    if (wasDragging) settleTo(newIndex)
   }
 
   function handlePointerCancel(event: globalThis.PointerEvent) {
     if (activePointerId.value !== event.pointerId) return
+    const wasDragging = pointerIntent === 'horizontal'
     resetSwipeTracking(event.pointerId)
-    settleTo(getActiveIndex())
+    if (wasDragging) settleTo(getActiveIndex())
+  }
+
+  function handleLostPointerCapture(event: globalThis.PointerEvent) {
+    const stage = pageStageRef.value
+    // Touch has implicit capture on the child. Moving it to the stage emits a
+    // bubbled loss for that child, which must not cancel the new stage capture.
+    if (event.target === stage && !stage?.hasPointerCapture(event.pointerId)) {
+      handlePointerCancel(event)
+    }
   }
 
   function handleClickCapture(event: globalThis.MouseEvent) {
@@ -293,6 +299,8 @@ export function usePageSwipe(opts: {
   }
 
   function snapToCurrentPage() {
+    resetSwipeTracking()
+    cancelPendingSettle()
     const track = getTrack()
     if (!track) return
     track.style.transition = ''
@@ -300,7 +308,11 @@ export function usePageSwipe(opts: {
   }
 
   function cleanup() {
-    resetSwipeTracking(activePointerId.value)
+    resetSwipeTracking()
+    cancelPendingSettle()
+    const track = getTrack()
+    if (track) track.style.transition = ''
+    trackCache = null
   }
 
   return {
@@ -309,6 +321,7 @@ export function usePageSwipe(opts: {
     handlePointerMove,
     handlePointerEnd,
     handlePointerCancel,
+    handleLostPointerCapture,
     handleClickCapture,
     settleTo,
     snapToCurrentPage,

@@ -51,7 +51,7 @@
             <span class="status-transition-slot">
               <Transition name="status-swap">
                 <span
-                  v-if="configReady"
+                  v-if="!countsLoading"
                   key="device-faker-count"
                   class="status-value status-value--resolved"
                 >
@@ -76,7 +76,7 @@
             <span class="status-transition-slot">
               <Transition name="status-swap">
                 <span
-                  v-if="configReady"
+                  v-if="!countsLoading"
                   key="template-count"
                   class="status-value status-value--resolved"
                 >
@@ -115,6 +115,15 @@
       </div>
     </div>
 
+    <RuntimeDiagnostics
+      :status="status"
+      :loading="loading"
+      :error="error"
+      :checked-at="checkedAt"
+      :preview="preview"
+      @refresh="refresh"
+    />
+
     <!-- 弹窗按需异步加载:避免 el-dialog/el-button 及其样式进入首屏关键路径 -->
     <FollowDialog v-if="followDialogVisible" v-model="followDialogVisible" />
     <TranslatorsDialog v-if="translatorsDialogVisible" v-model="translatorsDialogVisible" />
@@ -122,24 +131,37 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onActivated, ref } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { Shield, Smartphone, FileText, Languages, HeartHandshake } from '@lucide/vue'
 import { useConfigStore } from '../stores/config'
 import { useI18n } from '../utils/i18n'
+import { useNavigationStore } from '../stores/navigation'
+import { useRuntimeDiagnostics } from '../composables/useRuntimeDiagnostics'
 
+const RuntimeDiagnostics = defineAsyncComponent(
+  () => import('../components/status/RuntimeDiagnostics.vue')
+)
 const FollowDialog = defineAsyncComponent(() => import('../components/status/FollowDialog.vue'))
 const TranslatorsDialog = defineAsyncComponent(
   () => import('../components/status/TranslatorsDialog.vue')
 )
 
 const configStore = useConfigStore()
+const navigation = useNavigationStore()
+const preview = import.meta.env.DEV
+const { status, loading, error, checkedAt, refresh } = useRuntimeDiagnostics({
+  active: () => navigation.currentPage === 'home',
+  revision: () => configStore.config.revision,
+  busy: () => configStore.loading,
+  preview,
+})
+const countsLoading = computed(() => (preview ? !configStore.configReady : loading.value))
 const { t } = useI18n()
 const followDialogVisible = ref(false)
 const translatorsDialogVisible = ref(false)
 
 // 直接使用 store 中的 computed 属性，避免重复计算
 const moduleVersion = computed(() => configStore.moduleVersion)
-const configReady = computed(() => configStore.configReady)
 const moduleMetaReady = computed(() => configStore.moduleMetaReady)
 const moduleVersionDisplay = computed(() =>
   moduleMetaReady.value ? moduleVersionMain.value : '--'
@@ -159,15 +181,11 @@ const moduleVersionBuild = computed(() => {
   return match ? match[1] : ''
 })
 const deviceFakerCountDisplay = computed(() =>
-  configReady.value ? String(configStore.deviceFakerCount) : '--'
+  preview ? String(configStore.deviceFakerCount) : String(status.value?.summary.apps ?? '—')
 )
 const templateCountDisplay = computed(() =>
-  configReady.value ? String(configStore.templateCount) : '--'
+  preview ? String(configStore.templateCount) : String(status.value?.summary.templates ?? '—')
 )
-// KeepAlive 激活时的钩子
-onActivated(() => {
-  // 页面激活
-})
 </script>
 
 <style scoped>

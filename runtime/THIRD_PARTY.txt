@@ -1,0 +1,36 @@
+The runtime embeds independent libraries. It does not load an installed
+LSPosed framework and contains no Xposed module entry point or API dependency.
+
+LSPlant (ART method interception)
+Source: https://github.com/LSPosed/LSPlant
+Pinned: 06bd3412d639d6b0d76fe6c7388066fe44e8963d
+License: LGPL-3.0; see third_party/lsplant/LICENSE.
+Its DexBuilder and parallel-hashmap submodules retain their own licenses.
+
+Dobby (native inline interception)
+Source: https://github.com/LSPosed/Dobby
+Pinned: c1da0315d7a2069bde2ab432e45d4ab6df91237a
+License: Apache-2.0; see third_party/dobby/LICENSE.
+This Android fork is used because jmpews/Dobby HEAD 5dfc854 contains an
+incomplete refactoring that fails Android compilation. No local patches are
+applied to either pinned dependency.
+
+xDL (Android ELF access and XZ decompression for .gnu_debugdata)
+Source: https://github.com/hexhacking/xDL
+Pinned: 1e0b6254165a2ddcbd32f77a371700c69155acf8
+License: MIT; see third_party/xdl/LICENSE.
+
+libcxx AAR (C++ runtime and source modules)
+Source project: https://github.com/LSPosed/prefab-libcxx
+Artifact: org.lsposed.libcxx:libcxx:30.0.16248370
+Repository: https://repo.maven.apache.org/maven2/
+SHA-256: 8bb6839964cdd5b814255c2674a9bb4a7ba5a6b2e15284c307694a571e8d5f7c
+LLVM license: Apache-2.0 WITH LLVM-exception.
+The matching headers and static library are taken from the verified AAR;
+the C++ module objects are built locally with NDK r30.
+
+Distribution must retain these notices and corresponding license texts.
+The repository, pinned submodules and build scripts supply the corresponding
+source and allow recompilation/relinking; a final release must include its
+exact source revision and dependency manifest. Release tags identify the
+published source; each module ZIP includes a dependency and file manifest.

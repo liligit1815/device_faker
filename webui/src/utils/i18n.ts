@@ -1,8 +1,26 @@
+import { diagnosticMessages } from './diagnosticMessages'
 import { computed } from 'vue'
 import { useSettingsStore } from '../stores/settings'
+import { gpuMessages } from './gpuMessages'
+import { cpuMessages } from './cpuMessages'
+import { locationMessages } from './locationMessages'
+import { networkMessages } from './networkMessages'
+import { identityMessages } from './identityMessages'
+import { editorMessages } from './editorMessages'
+import { choiceMessages } from './choiceMessages'
+import { installationMessages } from './installationMessages'
 
 export const messages = {
   zh: {
+    diagnostics: diagnosticMessages.zh,
+    editor: editorMessages.zh,
+    choices: choiceMessages.zh,
+    installation: installationMessages.zh,
+    gpu: gpuMessages.zh,
+    cpu: cpuMessages.zh,
+    location: locationMessages.zh,
+    network: networkMessages.zh,
+    identity: identityMessages.zh,
     common: {
       cancel: '取消',
       confirm: '确定',
@@ -19,6 +37,9 @@ export const messages = {
       saved: '已保存',
     },
     config: {
+      legacy_maps_title: '旧版属性映射隐藏已停用',
+      legacy_maps_description:
+        'hide_maps 会使已缓存的属性指针失效，因此不再执行。其余配置继续生效；下次保存将移除这些旧字段。',
       load_failed: '配置加载失败',
       empty_content: '配置为空，未写入',
       save_verify_failed: '保存后校验失败',
@@ -75,29 +96,29 @@ export const messages = {
       },
       fields: {
         name: '模板名称',
-        manufacturer: 'Manufacturer',
-        brand: 'Brand',
-        model: 'Model',
-        device: 'Device',
-        product: 'Product',
-        hardware: 'Hardware',
-        board: 'Board',
-        soc_model: 'SoC Model',
-        name_field: 'Name',
-        market_name: 'Market Name',
-        fingerprint: 'Fingerprint',
-        build_id: 'Build ID',
-        display_id: 'Display ID',
-        incremental: 'Build Incremental',
+        manufacturer: '制造商',
+        brand: '品牌',
+        model: '设备型号',
+        device: '设备代号',
+        product: '产品代号',
+        hardware: '硬件平台',
+        board: '主板代号',
+        soc_model: '处理器型号（SoC）',
+        name_field: '产品名称',
+        market_name: '市场名称',
+        fingerprint: '系统构建指纹',
+        build_id: '系统构建编号',
+        display_id: '系统显示版本号',
+        incremental: '系统增量版本号',
         security_patch: '安全补丁日期',
         android_version: 'Android 版本',
-        sdk_int: 'SDK 版本',
-        dpi: '屏幕 DPI',
-        characteristics: 'Characteristics',
+        sdk_int: 'Android API 级别',
+        dpi: '屏幕密度（DPI）',
+        characteristics: '设备类型',
         force_denylist_unmount: '强制卸载挂载点',
         packages: '应用包名列表 (可选)',
         system: '系统',
-        companion_resetprop: 'Companion Resetprop',
+        companion_resetprop: '辅助进程属性修改（Resetprop）',
         custom_props: '自定义属性',
       },
       placeholders: {
@@ -412,6 +433,15 @@ export const messages = {
     },
   },
   en: {
+    diagnostics: diagnosticMessages.en,
+    editor: editorMessages.en,
+    choices: choiceMessages.en,
+    installation: installationMessages.en,
+    gpu: gpuMessages.en,
+    cpu: cpuMessages.en,
+    location: locationMessages.en,
+    network: networkMessages.en,
+    identity: identityMessages.en,
     common: {
       cancel: 'Cancel',
       confirm: 'Confirm',
@@ -428,6 +458,9 @@ export const messages = {
       saved: 'Saved',
     },
     config: {
+      legacy_maps_title: 'Legacy property mapping removal is disabled',
+      legacy_maps_description:
+        'hide_maps can invalidate cached property pointers and is no longer executed. Other settings still apply; the next save removes these legacy fields.',
       load_failed: 'Failed to load configuration',
       empty_content: 'Configuration is empty, nothing written',
       save_verify_failed: 'Save verification failed',
@@ -824,6 +857,15 @@ export const messages = {
     },
   },
   tr: {
+    diagnostics: diagnosticMessages.tr,
+    editor: editorMessages.tr,
+    choices: choiceMessages.tr,
+    installation: installationMessages.tr,
+    gpu: gpuMessages.tr,
+    cpu: cpuMessages.tr,
+    location: locationMessages.tr,
+    network: networkMessages.tr,
+    identity: identityMessages.tr,
     common: {
       cancel: 'İptal',
       confirm: 'Onayla',
@@ -840,6 +882,9 @@ export const messages = {
       saved: 'Kaydedildi',
     },
     config: {
+      legacy_maps_title: 'Eski özellik eşleme kaldırma devre dışı',
+      legacy_maps_description:
+        'hide_maps önbellekteki özellik işaretçilerini geçersiz kılabildiğinden artık uygulanmaz. Diğer ayarlar geçerlidir; sonraki kayıtta eski alanlar kaldırılır.',
       load_failed: 'Konfigürasyon yüklenirken bir hata oluştu.',
       empty_content: 'Konfigürasyon boş, hiçbir şey yazılmadı.',
       save_verify_failed: 'Kaydetme doğrulaması başarısız oldu.',

@@ -1,0 +1,43 @@
+# Synthetic acceptance profile: only the dedicated development probe is selected.
+# Unbound template: prepare-app-probe-profile.ps1 generates a local installation-bound copy.
+debug = true
+default_force_denylist_unmount = false
+
+[[apps]]
+package = "io.github.liligit1815.devicefaker.appprobe@0"
+model = "DF KSU Probe"
+companion_resetprop = false
+
+[apps.runtime]
+android_id = "1234567890abcdef"
+gsf_id = "123456789"
+imei = "123456789012345"
+meid = "1234567890ABCD"
+phone_type = 1
+imsi = "460001234567890"
+phone_number = "+8613800000000"
+network_type = 20
+sim_state = 10
+sim_serial = "00123456789012345678"
+sim_operator = "00101"
+sim_operator_name = "DF Synthetic SIM"
+sim_country_iso = "us"
+network_operator = "00102"
+network_operator_name = "DF Synthetic Network"
+network_country_iso = "gb"
+wifi_ssid = "测试网络"
+wifi_bssid = "02:66:77:88:99:aa"
+wifi_mac = "02:11:22:33:44:55"
+local_ipv4 = "192.168.2.5"
+cpu_cores = 3
+cpu_name = "DF Test CPU 中文"
+cpu_hardware = "DF Test SoC"
+gpu_vendor = "DF Test Vendor"
+gpu_renderer = "DF Test Renderer"
+gpu_version = "OpenGL ES 3.0 DeviceFaker"
+gpu_extensions = ["GL_OES_EGL_image", "GL_DF_TEST_nonexistent"]
+gpu_capability_mode = "filter"
+latitude = 31.25
+longitude = 121.5
+altitude = 123.5
+accuracy = 8.5

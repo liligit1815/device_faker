@@ -2,24 +2,8 @@ import { parse as parseToml, stringify as stringifyToml } from 'smol-toml'
 import { sanitizeConfigForSave, sanitizeTemplate } from './config'
 import type { Template } from '../types'
 
-const TEMPLATE_SIGNAL_KEYS = [
-  'manufacturer',
-  'brand',
-  'model',
-  'device',
-  'product',
-  'name',
-  'marketname',
-  'fingerprint',
-  'build_id',
-  'display_id',
-  'incremental',
-  'security_patch',
-  'characteristics',
-  'android_version',
-  'sdk_int',
-  'custom_props',
-]
+import { TEMPLATE_KEYS, checkConfigSize } from './configValidation.ts'
+const TEMPLATE_SIGNAL_KEYS = TEMPLATE_KEYS
 
 type UnknownRecord = Record<string, unknown>
 
@@ -38,13 +22,17 @@ function hasTemplatePayload(value: unknown): boolean {
 function collectTemplates(source: UnknownRecord): Record<string, Template> {
   return Object.entries(source).reduce<Record<string, Template>>((result, [name, value]) => {
     const normalizedName = name.trim()
-    if (!normalizedName || !hasTemplatePayload(value)) {
-      return result
-    }
+    if (!normalizedName || normalizedName !== name || !hasTemplatePayload(value))
+      throw new Error(`模板 ${name}: 名称或字段无效，未导入任何模板`)
 
     const template = sanitizeTemplate(value)
     if (Object.keys(template).length > 0) {
-      result[normalizedName] = template
+      Object.defineProperty(result, normalizedName, {
+        value: template,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
     }
 
     return result
@@ -52,6 +40,7 @@ function collectTemplates(source: UnknownRecord): Record<string, Template> {
 }
 
 export function parseTemplatesFromToml(content: string): Record<string, Template> {
+  checkConfigSize(content)
   const trimmed = content.trim()
   if (!trimmed) {
     throw new Error('TOML content is empty')

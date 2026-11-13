@@ -15,7 +15,20 @@ fn main() {
     // 版本 banner 要嵌短 git hash + 构建时间：切 commit / 打 tag / 改源码后必须
     // 重跑本脚本，否则 banner 里的 hash 与时间会停留在上一次构建（实测：只改
     // src/ 时 build.rs 不会重跑，时间戳不更新）。
-    println!("cargo:rerun-if-changed=.git/HEAD");
+    // On an attached branch HEAD's contents do not change after a commit;
+    // watch the referenced branch as well, including worktree git directories.
+    for name in [
+        Some("HEAD".to_string()),
+        Some("index".to_string()),
+        git_output(&["symbolic-ref", "-q", "HEAD"]),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(path) = git_output(&["rev-parse", "--git-path", &name]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
 
@@ -55,7 +68,16 @@ fn emit_build_ident() {
 
 /// 跑 git 并取 stdout（trim 后）。git 不可用 / 非 git 源码树时返回 `None`。
 fn git_output(args: &[&str]) -> Option<String> {
-    let out = Command::new("git").args(args).output().ok()?;
+    // Windows-owned workspaces can be built by root inside WSL. Scope this
+    // trust exception to the source package and this read-only git invocation;
+    // never change global git configuration or trust all repositories.
+    let source = std::env::var("CARGO_MANIFEST_DIR").ok()?;
+    let out = Command::new("git")
+        .arg("-c")
+        .arg(format!("safe.directory={source}"))
+        .args(args)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }

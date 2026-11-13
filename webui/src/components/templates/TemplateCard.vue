@@ -2,8 +2,14 @@
   <div class="template-card glass-effect">
     <div class="template-header">
       <div class="template-info">
-        <h3 class="template-name">{{ name }}</h3>
-        <p class="template-device">{{ template.brand }} {{ template.model }}</p>
+        <h3 class="template-name" :title="name">{{ name }}</h3>
+        <p class="template-device">
+          {{
+            template.marketname ||
+            [brandLabel(template.brand, t), template.model].filter(Boolean).join(' ') ||
+            t('choices.unset')
+          }}
+        </p>
       </div>
       <div class="template-actions">
         <button
@@ -37,15 +43,15 @@
     </div>
 
     <div class="template-details">
-      <div class="detail-item">
+      <div v-if="template.manufacturer" class="detail-item">
         <span class="detail-label">{{ t('templates.fields.manufacturer') }}:</span>
-        <span class="detail-value">{{ template.manufacturer }}</span>
+        <span class="detail-value">{{ brandLabel(template.manufacturer, t) }}</span>
       </div>
-      <div class="detail-item">
+      <div v-if="template.device" class="detail-item">
         <span class="detail-label">{{ t('templates.fields.device') }}:</span>
         <span class="detail-value">{{ template.device }}</span>
       </div>
-      <div class="detail-item">
+      <div v-if="template.model" class="detail-item">
         <span class="detail-label">{{ t('templates.fields.model') }}:</span>
         <span class="detail-value">{{ template.model }}</span>
       </div>
@@ -55,7 +61,7 @@
       </div>
       <div v-if="template.characteristics" class="detail-item">
         <span class="detail-label">{{ t('templates.fields.characteristics') }}:</span>
-        <span class="detail-value">{{ template.characteristics }}</span>
+        <span class="detail-value">{{ characteristicLabel }}</span>
       </div>
       <div v-if="template.force_denylist_unmount !== undefined" class="detail-item">
         <span class="detail-label">{{ t('templates.fields.force_denylist_unmount') }}:</span>
@@ -72,6 +78,18 @@
         <span class="detail-value"
           >{{ template.packages.length }} {{ t('templates.labels.count_suffix') }}</span
         >
+      </div>
+
+      <div v-if="summary.groups.length || summary.slots" class="runtime-summary">
+        <span class="summary-label">{{ t('choices.configured') }}</span>
+        <div class="summary-tags">
+          <span v-for="group in summary.groups" :key="group" class="summary-tag">{{
+            t(`choices.group_${group}`)
+          }}</span>
+          <span v-if="summary.slots" class="summary-tag">{{
+            t('choices.slots', { count: summary.slots })
+          }}</span>
+        </div>
       </div>
 
       <div
@@ -102,8 +120,10 @@
 
 <script setup lang="ts">
 import { Copy, PenLine, Trash } from '@lucide/vue'
-import { toRefs } from 'vue'
+import { computed, toRefs } from 'vue'
 import { useI18n } from '../../utils/i18n'
+import { brandLabel, characteristics, choiceLabel } from '../../utils/formChoices'
+import { templateSummary } from '../../utils/templateSummary'
 import type { Template } from '../../types'
 
 const props = defineProps<{ name: string; template: Template }>()
@@ -115,9 +135,37 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const summary = computed(() => templateSummary(template.value))
+const characteristicLabel = computed(() => {
+  const value = template.value.characteristics ?? ''
+  const option = characteristics.find((item) => item.value === value)
+  return option ? choiceLabel(option, t) : value
+})
 </script>
 
 <style scoped>
+.runtime-summary {
+  margin-top: 0.5rem;
+}
+.summary-label {
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+}
+.summary-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin-top: 0.5rem;
+}
+.summary-tag {
+  color: var(--text);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+}
+
 .template-card {
   padding: 1.25rem;
   border-radius: 1rem;

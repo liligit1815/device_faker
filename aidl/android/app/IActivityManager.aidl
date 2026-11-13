@@ -7,4 +7,5 @@ interface IActivityManager {
     // registerUidObserver 必须保持第 2 位（code=2）才能命中真实服务。
     void openContentUri(in String uriString);
     void registerUidObserver(in IUidObserver observer, int which, int cutpoint, String callingPackage);
+    void unregisterUidObserver(in IUidObserver observer);
 }

@@ -2,6 +2,32 @@ output/
 target/
 .cargo/
 .zed/
+artifacts/
+.tools/
+__pycache__/
+
+# Generated products, local credentials and validation output belong outside Git.
+**/node_modules/
+**/target/
+*.so
+*.dex
+*.apk
+*.jar
+*.class
+*.o
+*.a
+*.zip
+*.log
+*.jks
+*.keystore
+*.p12
+*.pem
+.env
+.env.*
+!.env.example
+docs/*.txt
+webui/auto-imports.d.ts
+webui/components.d.ts
 
 # Website (VitePress)
 website/node_modules/

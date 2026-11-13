@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::runtime_profile::RuntimeProfile;
 use anyhow::Result;
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const DPI_MIN: u32 = 120;
 pub const DPI_MAX: u32 = 640;
@@ -161,6 +162,15 @@ pub enum NumberSetting {
     Delete,
 }
 
+impl Serialize for NumberSetting {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Value(value) => serializer.serialize_u32(*value),
+            Self::Delete => serializer.serialize_str("__DELETE__"),
+        }
+    }
+}
+
 impl NumberSetting {
     /// 需要写入的伪装值；`__DELETE__` 返回 None（走删除列表）。
     pub fn value(self) -> Option<u32> {
@@ -303,6 +313,8 @@ fn expand_known_custom_property(map: &mut HashMap<String, String>, key: &str, va
 /// 机型模板
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeviceTemplate {
+    #[serde(default)]
+    pub runtime: RuntimeProfile,
     /// 包名列表
     #[serde(default)]
     pub packages: Vec<String>,
@@ -358,7 +370,7 @@ pub struct DeviceTemplate {
     /// 是否为匹配的应用强制执行 FORCE_DENYLIST_UNMOUNT（默认继承全局设置）
     #[serde(default)]
     pub force_denylist_unmount: Option<bool>,
-    /// 要从 /proc/self/maps 中清除的属性映射模式列表（默认继承全局设置）
+    /// Deprecated migration input only. No property mappings are removed.
     #[serde(default)]
     pub hide_maps: Option<Vec<String>>,
     /// 是否跳过 COW 属性伪造，所有属性直接交给 companion resetprop 处理
@@ -369,6 +381,8 @@ pub struct DeviceTemplate {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub runtime: RuntimeProfile,
     pub package: String,
     /// 直接指定设备信息
     #[serde(default)]
@@ -422,7 +436,7 @@ pub struct AppConfig {
     /// 是否为该应用强制执行 FORCE_DENYLIST_UNMOUNT（默认继承全局设置）
     #[serde(default)]
     pub force_denylist_unmount: Option<bool>,
-    /// 要从 /proc/self/maps 中清除的属性映射模式列表（默认继承全局设置）
+    /// Deprecated migration input only. No property mappings are removed.
     #[serde(default)]
     pub hide_maps: Option<Vec<String>>,
     /// 是否跳过 COW 属性伪造，所有属性直接交给 companion resetprop 处理
@@ -433,6 +447,11 @@ pub struct AppConfig {
 
 #[derive(Debug, Deserialize)]
 pub struct Config {
+    /// Publication revision and explicit package@user installation bindings.
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub bindings: HashMap<String, crate::identity::Binding>,
     /// 是否默认启用 FORCE_DENYLIST_UNMOUNT（避免模块挂载痕迹）
     #[serde(default)]
     pub default_force_denylist_unmount: bool,
@@ -449,14 +468,29 @@ pub struct Config {
     /// 应用配置
     #[serde(default)]
     pub apps: Vec<AppConfig>,
-    /// 要从 /proc/self/maps 中清除的属性映射模式列表（默认不启用）
+    /// Deprecated migration input only. No property mappings are removed.
     #[serde(default)]
     pub default_hide_maps: Vec<String>,
 }
 
 impl Config {
     pub fn from_toml(content: &str) -> Result<Self> {
-        Ok(toml::from_str(content)?)
+        let config: Self = toml::from_str(content)?;
+        anyhow::ensure!(
+            config.bindings.len() <= 1024,
+            "too many installation bindings"
+        );
+        if let Some(revision) = &config.revision {
+            anyhow::ensure!(
+                crate::identity::valid_revision(revision),
+                "invalid configuration revision"
+            );
+        }
+        for (key, binding) in &config.bindings {
+            let (_, user) = crate::identity::target_key(key)?;
+            binding.validate(user)?;
+        }
+        Ok(config)
     }
 
     /// 查找包名对应的应用配置（优先）或模板配置
@@ -493,6 +527,7 @@ impl Config {
         // 优先查找直接配置的应用
         if let Some(app) = self.get_app_config(package_name) {
             let mut merged = MergedAppConfig {
+                runtime: app.runtime.clone(),
                 manufacturer: app.manufacturer.clone(),
                 brand: app.brand.clone(),
                 marketname: app.marketname.clone(),
@@ -516,10 +551,12 @@ impl Config {
                 force_denylist_unmount: app
                     .force_denylist_unmount
                     .unwrap_or(self.default_force_denylist_unmount),
-                hide_maps: app
+                ignored_hide_maps: app
                     .hide_maps
-                    .clone()
-                    .unwrap_or_else(|| self.default_hide_maps.clone()),
+                    .as_ref()
+                    .unwrap_or(&self.default_hide_maps)
+                    .iter()
+                    .any(|pattern| !pattern.trim().is_empty()),
                 companion_resetprop: app.companion_resetprop.unwrap_or(false),
                 derived_props: HashSet::new(),
             };
@@ -530,6 +567,7 @@ impl Config {
         // 如果没有直接配置，查找模板的 packages 列表
         if let Some(template) = self.find_template_for_package(package_name) {
             let mut merged = MergedAppConfig {
+                runtime: template.runtime.clone(),
                 manufacturer: template.manufacturer.clone(),
                 brand: template.brand.clone(),
                 marketname: template.marketname.clone(),
@@ -553,10 +591,12 @@ impl Config {
                 force_denylist_unmount: template
                     .force_denylist_unmount
                     .unwrap_or(self.default_force_denylist_unmount),
-                hide_maps: template
+                ignored_hide_maps: template
                     .hide_maps
-                    .clone()
-                    .unwrap_or_else(|| self.default_hide_maps.clone()),
+                    .as_ref()
+                    .unwrap_or(&self.default_hide_maps)
+                    .iter()
+                    .any(|pattern| !pattern.trim().is_empty()),
                 companion_resetprop: template.companion_resetprop.unwrap_or(false),
                 derived_props: HashSet::new(),
             };
@@ -701,6 +741,11 @@ impl Config {
             }
         }
 
+        // A deleted key must never simultaneously be applied by COW or Java Build.
+        for key in Self::build_delete_props_list(merged) {
+            map.remove(&key);
+            explicit.remove(&key);
+        }
         (map, explicit)
     }
 
@@ -810,8 +855,10 @@ impl Config {
 }
 
 /// 合并后的应用配置（模板 + 直接配置）
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct MergedAppConfig {
+    pub runtime: RuntimeProfile,
     pub manufacturer: Option<String>,
     pub brand: Option<String>,
     pub marketname: Option<String>,
@@ -837,8 +884,8 @@ pub struct MergedAppConfig {
     pub dpi: Option<u32>,
     pub custom_props: Option<HashMap<String, String>>,
     pub force_denylist_unmount: bool,
-    /// 要从 /proc/self/maps 中清除的属性映射模式列表
-    pub hide_maps: Vec<String>,
+    /// A legacy request was ignored; no patterns reach the property engine.
+    pub ignored_hide_maps: bool,
     /// 是否跳过 COW，所有属性走 companion resetprop（默认 false）
     pub companion_resetprop: bool,
     /// 模块**自行注入** `custom_props` 的派生键（目前只有指纹解析出的

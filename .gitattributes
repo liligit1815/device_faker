@@ -1,3 +1,8 @@
 # Force LF line endings for shell scripts under module/
 # (CRLF breaks Magisk/KernelSU module scripts)
 module/**/*.sh text eol=lf
+module/META-INF/** text eol=lf
+scripts/**/*.sh text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+runtime/** text eol=lf

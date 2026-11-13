@@ -1,0 +1,18 @@
+{
+  "android_id": "1234567890abcdef",
+  "imei": "123456789012345",
+  "meid": "1234567890ABCD",
+  "phone_type": 1,
+  "imsi": "460001234567890",
+  "phone_number": "+8613800000000",
+  "network_type": 20,
+  "wifi_ssid": "测试网络",
+  "wifi_mac": "02:11:22:33:44:55",
+  "local_ipv4": "192.168.2.5",
+  "cpu_cores": 3,
+  "gpu_vendor": "DF Test Vendor",
+  "gpu_renderer": "DF Test Renderer",
+  "gpu_version": "OpenGL ES 3.0 DeviceFaker",
+  "gpu_extensions": ["GL_OES_EGL_image", "GL_DF_TEST_nonexistent"],
+  "gpu_capability_mode": "filter"
+}

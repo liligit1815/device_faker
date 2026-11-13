@@ -6,6 +6,7 @@
         :class="['page-stage', { 'page-stage--dragging': swipe.isSwipeDragging.value }]"
         @click.capture="swipe.handleClickCapture"
         @pointercancel="swipe.handlePointerCancel"
+        @lostpointercapture="swipe.handleLostPointerCapture"
         @pointerdown="swipe.handlePointerDown"
         @pointermove="swipe.handlePointerMove"
         @pointerup="swipe.handlePointerEnd"
@@ -31,12 +32,52 @@
                     <span class="version">{{ nav.versionDisplay.value }}</span>
                   </h1>
                 </header>
+                <el-alert
+                  v-if="configStore.error && !configStore.writable"
+                  :title="t('editor.read_failed')"
+                  type="error"
+                  :closable="false"
+                  show-icon
+                >
+                  <p>{{ configStore.error }}</p>
+                  <el-button :loading="configStore.loading" @click="configStore.loadConfig()">{{
+                    t('editor.reload')
+                  }}</el-button>
+                </el-alert>
+                <el-alert
+                  v-if="configStore.ignoredMappingSettings > 0"
+                  :title="t('config.legacy_maps_title')"
+                  :description="t('config.legacy_maps_description')"
+                  type="warning"
+                  :closable="false"
+                  show-icon
+                />
+                <el-alert
+                  v-if="configStore.unboundInstallationCount > 0"
+                  :title="t('installation.title')"
+                  type="warning"
+                  :closable="false"
+                  show-icon
+                >
+                  <p>{{ t('installation.description') }}</p>
+                  <el-button :loading="configStore.loading" @click="bindCurrentInstallations">
+                    {{ t('installation.save') }}
+                  </el-button>
+                </el-alert>
                 <component
                   :is="page.component"
                   v-if="nav.shouldRenderPage(page.id)"
                   class="page-view"
                 />
                 <AsyncPagePlaceholder v-else />
+                <el-alert
+                  v-if="configStore.config.revision"
+                  :title="t('installation.restart_title')"
+                  :description="t('installation.restart_description')"
+                  type="info"
+                  :closable="false"
+                  show-icon
+                />
               </div>
             </div>
           </section>
@@ -62,12 +103,15 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useSettingsStore } from './stores/settings'
+import { useConfigStore } from './stores/config'
+import { useI18n } from './utils/i18n'
 import { applyThemeToDocument } from './utils/theme'
 import { usePageNavigation, PAGE_INDEX_BY_ID } from './composables/usePageNavigation'
 import { usePageSwipe } from './composables/usePageSwipe'
 import { useOverscrollBounce } from './composables/useOverscrollBounce'
 import { usePageHistory } from './composables/usePageHistory'
 import type { PageId } from './stores/navigation'
+import { toast } from 'kernelsu-alt'
 
 type ResizeObserverInstance = InstanceType<typeof window.ResizeObserver>
 
@@ -89,6 +133,16 @@ let mediaQueryListener: ((event: { matches: boolean }) => void) | null = null
 
 const pageStageRef = ref<HTMLElement | null>(null)
 const settingsStore = useSettingsStore()
+const configStore = useConfigStore()
+const { t } = useI18n()
+async function bindCurrentInstallations() {
+  try {
+    await configStore.saveConfig()
+    toast(t('common.saved'))
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error))
+  }
+}
 const systemPrefersDark = ref(window.matchMedia('(prefers-color-scheme: dark)').matches)
 
 const isDark = computed(() => {

@@ -19,7 +19,7 @@ use crate::prop_backend::PropBackend;
 use super::anon_name::name_anon_vma;
 use super::area::readonly_area;
 use super::insert::context_area_path;
-use super::mappings::{PropAreaMapping, collect_prop_area_mappings, path_is_hidden};
+use super::mappings::{PropAreaMapping, collect_prop_area_mappings};
 use super::relabel::readable_context_label;
 use super::symbols::{FnSystemPropertyFind, sys_prop_find};
 
@@ -58,15 +58,12 @@ thread_local! {
 ///
 /// - 只有 `explicit`（`custom_props` 里逐字写出的 key）参与：模块自动展开的
 ///   分区变体不合成，避免在 `__system_property_foreach` 里造出真机没有的幽灵属性。
-/// - `hide_patterns`（`hide_maps` 配置）命中的区跳过：用户显式要求隐藏的映射
-///   不应被合成区"复活"。
 /// - 任一环节失败都只是降级（记 WARN），不影响既有 COW / companion 行为。
 ///
 /// 返回成功变得可读的属性个数。
 pub fn apply_unreadable_ctx_synth(
     prop_map: &HashMap<String, String>,
     explicit: &HashSet<String>,
-    hide_patterns: &[String],
 ) -> anyhow::Result<usize> {
     if explicit.is_empty() || prop_map.is_empty() {
         return Ok(0);
@@ -95,7 +92,7 @@ pub fn apply_unreadable_ctx_synth(
         }
     }
 
-    // 2) 候选：显式 key && 本进程 find 不到 && 路由区未映射 && 未被 hide_maps 命中
+    // 2) 候选：显式 key && 本进程 find 不到 && 路由区未映射
     let mappings = collect_prop_area_mappings();
     let mut groups: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for (key, value) in prop_map {
@@ -108,10 +105,6 @@ pub fn apply_unreadable_ctx_synth(
         let Some(path) = context_area_path(key) else {
             continue;
         };
-        if path_is_hidden(&path, hide_patterns) {
-            info!("unreadable-context synth: skip '{key}' ({path} hidden by hide_maps)");
-            continue;
-        }
         if mappings.iter().any(|m| m.path == path) {
             log::debug!(
                 "unreadable-context synth: '{key}' routed area mapped ({path}), normal path"

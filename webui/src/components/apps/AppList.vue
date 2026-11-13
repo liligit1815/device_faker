@@ -54,6 +54,9 @@
               <Check :size="14" />
               {{ t('apps.status.configured') }}
             </p>
+            <p v-else-if="app.pending" class="app-status unconfigured">
+              {{ t('editor.binding_pending') }}
+            </p>
             <p v-else class="app-status unconfigured">{{ t('apps.status.unconfigured') }}</p>
             <p v-if="!isInstalled(app)" class="app-status not-installed">
               {{ t('apps.status.not_installed') }}
@@ -80,7 +83,7 @@ import { useI18n } from '../../utils/i18n'
 import { useAppIcons } from '../../composables/useAppIcons'
 import type { InstalledApp } from '../../types'
 
-type AppListItem = InstalledApp & { configured: boolean; inherited: boolean }
+type AppListItem = InstalledApp & { configured: boolean; pending: boolean; inherited: boolean }
 
 const props = defineProps<{
   apps: AppListItem[]

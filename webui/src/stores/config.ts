@@ -1,23 +1,34 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { Config, Template, AppConfig } from '../types'
-import { readFile, writeFile, fileExists, mkdir } from '../utils/ksu'
+import { readFile, fileExists, mkdir } from '../utils/ksu'
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml'
-import { anyConfigApplies, resolvePackageConfig, resolvePackageMatches } from '../utils/package'
+import { resolvePackageConfig, resolvePackageMatches } from '../utils/package'
 import { toast } from 'kernelsu-alt'
 import { useI18n } from '../utils/i18n'
+import { legacyMappingRequests } from '../utils/legacyConfig'
+import {
+  InstallationError,
+  installationTarget,
+  installationTargets,
+  unboundInstallations,
+} from '../utils/installationIdentity.ts'
+import { prepareInstallationBindings } from '../utils/installationQuery'
 import {
   mergeAppConfigWithExisting,
   mergeTemplateWithExisting,
   sanitizeConfigForSave,
 } from '../utils/config'
 
-const CONFIG_PATH = '/data/adb/device_faker/config/config.toml'
-const MODULE_PROP_PATH = '/data/adb/modules/device_faker/module.prop'
-const CONFIG_BACKUP_KEY = 'device_faker_config_backup_v1'
+import { CONFIG_PATH, commitConfigFile } from '../utils/configCommit'
+import { checkConfigSize, MAX_CONFIG_BYTES } from '../utils/configValidation'
+const MODULE_PROP_PATH = '/data/adb/modules/device_faker_ext/module.prop'
+const CONFIG_BACKUP_KEY = 'device_faker_ext_config_backup_v1'
 
 export const useConfigStore = defineStore('config', () => {
   const config = ref<Config>({})
+  const ignoredMappingSettings = computed(() => legacyMappingRequests(config.value))
+  const unboundInstallationCount = computed(() => unboundInstallations(config.value))
   const moduleVersion = ref('0.0.0')
   const moduleAuthor = ref('Seyud')
   const loading = ref(false)
@@ -29,15 +40,22 @@ export const useConfigStore = defineStore('config', () => {
   const { t } = useI18n()
 
   let bootstrapPromise: Promise<void> | null = null
+  let saveQueue: Promise<void> = Promise.resolve()
+  let diskContent: string | null = null
+  const writable = ref(false)
+  let draft: Config | null = null
+  function editable(): Config {
+    if (!draft) throw new Error('配置修改必须在事务内执行')
+    return draft
+  }
 
   function saveConfigBackup(content: string) {
     if (typeof localStorage === 'undefined') return
-    localStorage.setItem(CONFIG_BACKUP_KEY, content)
-  }
-
-  function loadConfigBackup(): string | null {
-    if (typeof localStorage === 'undefined') return null
-    return localStorage.getItem(CONFIG_BACKUP_KEY)
+    try {
+      localStorage.setItem(CONFIG_BACKUP_KEY, content)
+    } catch {
+      /* optional cache */
+    }
   }
 
   function rebuildTemplateOrder() {
@@ -47,18 +65,24 @@ export const useConfigStore = defineStore('config', () => {
   // 加载配置文件
   async function loadConfig() {
     loading.value = true
+    writable.value = false
     error.value = null
     try {
       let content: string | null = null
 
       try {
-        content = await readFile(CONFIG_PATH)
+        content = await readFile(CONFIG_PATH, MAX_CONFIG_BYTES)
       } catch {
         content = null
       }
 
       if (content && content.trim().length > 0) {
-        config.value = parseToml(content) as Config
+        checkConfigSize(content)
+        const parsed = parseToml(content) as Config
+        sanitizeConfigForSave(parsed)
+        config.value = parsed
+        diskContent = content
+        writable.value = true
         rebuildTemplateOrder()
         saveConfigBackup(content)
         return
@@ -67,9 +91,11 @@ export const useConfigStore = defineStore('config', () => {
       const exists = await fileExists(CONFIG_PATH)
       if (!exists && (!content || content.trim().length === 0)) {
         // 创建默认配置
-        await mkdir('/data/adb/device_faker/config')
+        await mkdir('/data/adb/device_faker_ext/config')
         config.value = {}
         rebuildTemplateOrder()
+        diskContent = null
+        writable.value = true
         await saveConfig()
         return
       }
@@ -77,52 +103,55 @@ export const useConfigStore = defineStore('config', () => {
       throw new Error(t('config.load_failed'))
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e)
-      const backup = loadConfigBackup()
-      if (backup) {
-        try {
-          config.value = parseToml(backup) as Config
-          rebuildTemplateOrder()
-          error.value = null
-          toast(t('config.backup_used'))
-          return
-        } catch {
-          // fallthrough
-        }
-      }
-      toast(t('config.backup_failed'))
+      writable.value = false
+      toast(error.value)
     } finally {
       loading.value = false
     }
   }
 
-  // 保存配置文件
-  async function saveConfig() {
-    loading.value = true
-    error.value = null
-    try {
-      const configToSave = sanitizeConfigForSave(config.value)
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let content = stringifyToml(configToSave as any)
-      if (!content || content.trim().length === 0) {
-        // 空配置也需保持文件非空（写后校验与下次加载都按内容非空判断），用注释占位，不写任何键
-        content = '# 空配置，全部使用模块默认值\n'
+  // Capture intent synchronously; publish the draft only after the root transaction succeeds.
+  function editConfig(change: (candidate: Config) => void): Promise<void> {
+    const pending = saveQueue.then(async () => {
+      if (!writable.value) throw new Error('配置读取失败，请修复或重新加载后再保存')
+      loading.value = true
+      error.value = null
+      try {
+        const candidate = JSON.parse(JSON.stringify(config.value)) as Config
+        draft = candidate
+        try {
+          change(candidate)
+        } finally {
+          draft = null
+        }
+        const configToSave = await prepareInstallationBindings(sanitizeConfigForSave(candidate))
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const content = stringifyToml(configToSave as any) || '# 空配置\n'
+        checkConfigSize(content)
+        await commitConfigFile(diskContent, content)
+        diskContent = content
+        config.value = configToSave
+        rebuildTemplateOrder()
+        saveConfigBackup(content)
+      } catch (e) {
+        const message =
+          e instanceof InstallationError
+            ? `${t(`installation.${e.code}`)}${e.target ? ` (${e.target})` : ''}`
+            : e instanceof Error
+              ? e.message
+              : String(e)
+        error.value = message
+        if (e instanceof InstallationError) e.message = message
+        throw e
+      } finally {
+        loading.value = false
       }
-
-      await writeFile(CONFIG_PATH, content)
-
-      const verifyContent = await readFile(CONFIG_PATH)
-      if (!verifyContent || verifyContent.trim().length === 0) {
-        throw new Error(t('config.save_verify_failed'))
-      }
-
-      parseToml(verifyContent)
-      saveConfigBackup(verifyContent)
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : String(e)
-      throw e
-    } finally {
-      loading.value = false
-    }
+    })
+    saveQueue = pending.catch(() => {})
+    return pending
+  }
+  function saveConfig(): Promise<void> {
+    return editConfig(() => {})
   }
 
   // 加载模块版本
@@ -188,21 +217,7 @@ export const useConfigStore = defineStore('config', () => {
   const apps = computed(() => config.value.apps || [])
 
   // 获取应用伪装数量（使用 computed 自动缓存）
-  const deviceFakerCount = computed(() => {
-    let count = 0
-
-    // 统计模板中的包名
-    for (const template of Object.values(templates.value)) {
-      if (template.packages) {
-        count += template.packages.length
-      }
-    }
-
-    // 统计直接配置的应用
-    count += apps.value.length
-
-    return count
-  })
+  const deviceFakerCount = computed(() => new Set(installationTargets(config.value)).size)
 
   // 获取模板数量（使用 computed 自动缓存）
   const templateCount = computed(() => Object.keys(templates.value).length)
@@ -222,145 +237,72 @@ export const useConfigStore = defineStore('config', () => {
     return deviceFakerCount.value
   }
 
-  // 添加或更新模板
-  function setTemplate(name: string, template: Template, options?: { replace?: boolean }) {
-    if (!config.value.templates) {
-      config.value.templates = {}
-    }
-
-    if (!templateOrder.value.includes(name)) {
-      templateOrder.value.push(name)
-    }
-
-    if (options?.replace) {
-      config.value.templates[name] = template
-      return
-    }
-
-    config.value.templates[name] = mergeTemplateWithExisting(config.value.templates[name], template)
+  function setTemplate(
+    name: string,
+    template: Template,
+    options?: { replace?: boolean; create?: boolean }
+  ) {
+    const candidate = editable()
+    candidate.templates ??= {}
+    if (options?.create && Object.hasOwn(candidate.templates, name))
+      throw new Error('模板名称已存在，请更换名称')
+    const value = options?.replace
+      ? template
+      : mergeTemplateWithExisting(
+          Object.hasOwn(candidate.templates, name) ? candidate.templates[name] : undefined,
+          template
+        )
+    Object.defineProperty(candidate.templates, name, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
   }
-
   function renameTemplate(
     oldName: string,
     newName: string,
     template: Template,
-    options?: {
-      overwrite?: boolean
-    }
+    options?: { overwrite?: boolean }
   ) {
-    if (!config.value.templates) {
-      config.value.templates = {}
-    }
-
-    const sourceName = oldName.trim()
-    const targetName = newName.trim()
-
-    if (sourceName === targetName) {
-      if (!templateOrder.value.includes(targetName)) {
-        templateOrder.value.push(targetName)
-      }
-      config.value.templates[targetName] = template
-      return
-    }
-
-    if (
-      !options?.overwrite &&
-      Object.prototype.hasOwnProperty.call(config.value.templates, targetName)
-    ) {
-      throw new Error(`Template "${targetName}" already exists`)
-    }
-
-    const nextTemplates: Record<string, Template> = {}
-    let sourceFound = false
-
-    for (const [name, currentTemplate] of Object.entries(config.value.templates)) {
-      if (name === targetName) {
-        continue
-      }
-
-      if (name === sourceName) {
-        nextTemplates[targetName] = template
-        sourceFound = true
-        continue
-      }
-
-      nextTemplates[name] = currentTemplate
-    }
-
-    if (!sourceFound) {
-      nextTemplates[targetName] = template
-    }
-
-    const nextTemplateOrder: string[] = []
-    let orderSourceFound = false
-
-    for (const name of templateOrder.value) {
-      if (name === targetName) {
-        continue
-      }
-
-      if (name === sourceName) {
-        nextTemplateOrder.push(targetName)
-        orderSourceFound = true
-        continue
-      }
-
-      nextTemplateOrder.push(name)
-    }
-
-    if (!orderSourceFound) {
-      nextTemplateOrder.push(targetName)
-    }
-
-    config.value.templates = nextTemplates
-    templateOrder.value = nextTemplateOrder
+    const candidate = editable()
+    const previous = candidate.templates ?? {}
+    if (oldName !== newName && !options?.overwrite && Object.hasOwn(previous, newName))
+      throw new Error('模板名称已存在，请更换名称')
+    if (!Object.hasOwn(previous, oldName)) throw new Error('原模板已不存在，请重新加载')
+    candidate.templates = Object.fromEntries(
+      Object.entries(previous)
+        .filter(([name]) => name !== newName || name === oldName)
+        .map(([name, value]) => (name === oldName ? [newName, template] : [name, value]))
+    )
   }
-
-  // 删除模板
   function deleteTemplate(name: string) {
-    if (config.value.templates) {
-      delete config.value.templates[name]
-    }
-
-    templateOrder.value = templateOrder.value.filter((templateName) => templateName !== name)
+    delete editable().templates?.[name]
   }
-
-  // 添加或更新应用配置
-  function setApp(appConfig: AppConfig) {
-    if (!config.value.apps) {
-      config.value.apps = []
-    }
-    const index = config.value.apps.findIndex((a: AppConfig) => a.package === appConfig.package)
-    if (index >= 0) {
-      config.value.apps[index] = mergeAppConfigWithExisting(config.value.apps[index], appConfig)
-    } else {
-      config.value.apps.push(appConfig)
-    }
+  function setApp(app: AppConfig) {
+    const candidate = editable()
+    candidate.apps ??= []
+    const index = candidate.apps.findIndex((value) => value.package === app.package)
+    if (index >= 0) candidate.apps[index] = mergeAppConfigWithExisting(candidate.apps[index], app)
+    else candidate.apps.push(app)
   }
-
-  // 删除应用配置
   function deleteApp(packageName: string) {
-    if (config.value.apps) {
-      config.value.apps = config.value.apps.filter((a: AppConfig) => a.package !== packageName)
-    }
-  }
-
-  function collectConfigPackageNames(): string[] {
-    const packages: string[] = []
-    for (const app of apps.value) {
-      packages.push(app.package)
-    }
-    for (const template of Object.values(templates.value)) {
-      if (template.packages) {
-        packages.push(...template.packages)
-      }
-    }
-    return packages
+    const candidate = editable()
+    candidate.apps = candidate.apps?.filter((app) => app.package !== packageName)
   }
 
   // 检查包名是否已配置（与 Rust 运行时查找键一致，禁止 @userId 互相串）
   function isPackageConfigured(packageName: string): boolean {
-    return anyConfigApplies(collectConfigPackageNames(), packageName)
+    try {
+      const key = installationTarget(packageName).key
+      return (
+        !!config.value.revision &&
+        !!config.value.bindings?.[key] &&
+        !!resolvePackageMatchesFor(packageName)
+      )
+    } catch {
+      return false
+    }
   }
 
   // 获取包名的最终配置（与 Rust 运行时同序：键优先，同键内 apps 先于模板）
@@ -387,6 +329,9 @@ export const useConfigStore = defineStore('config', () => {
 
   return {
     config,
+    writable,
+    ignoredMappingSettings,
+    unboundInstallationCount,
     moduleVersion,
     moduleAuthor,
     loading,
@@ -404,6 +349,7 @@ export const useConfigStore = defineStore('config', () => {
     bootstrap,
     loadConfig,
     saveConfig,
+    editConfig,
     loadModuleVersion,
     getTemplates,
     setTemplate,

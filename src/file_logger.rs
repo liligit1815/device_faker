@@ -1,13 +1,14 @@
 use std::{
     fs::{File, OpenOptions},
     io::Write,
+    os::unix::fs::OpenOptionsExt,
     sync::{Mutex, Once},
 };
 
 use log::{LevelFilter, Log, Metadata, Record};
 
-const LOG_DIR: &str = "/data/adb/device_faker/logs";
-const LOG_PATH: &str = "/data/adb/device_faker/logs/device_faker.log";
+const LOG_DIR: &str = "/data/adb/device_faker_ext/logs";
+const LOG_PATH: &str = "/data/adb/device_faker_ext/logs/device_faker.log";
 
 enum LoggerInner {
     /// 能直接写文件（如 companion 进程），直接追加。
@@ -97,7 +98,12 @@ pub fn drain_lines() -> Vec<String> {
 
 fn open_log_file() -> std::io::Result<File> {
     std::fs::create_dir_all(LOG_DIR)?;
-    OpenOptions::new().create(true).append(true).open(LOG_PATH)
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(LOG_PATH)
 }
 
 fn format_local_time() -> String {

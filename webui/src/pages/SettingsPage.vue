@@ -124,7 +124,7 @@ import { useI18n } from '../utils/i18n'
 import { toast } from 'kernelsu-alt'
 import type { Template } from '../types'
 import { parseFirstTemplateFromToml } from '../utils/templateTransfer'
-import { readZipEntries } from '../utils/zipReader'
+import { readZipEntries, checkZipSize } from '../utils/zipReader'
 import { convertZipEntriesToTemplate } from '../utils/propsToTemplate'
 
 const configStore = useConfigStore()
@@ -163,11 +163,13 @@ const languageOptions = computed(() => [
 ])
 
 async function onDebugChange(value: boolean) {
-  configStore.config.debug = value
   try {
-    await configStore.saveConfig()
+    await configStore.editConfig((candidate) => {
+      candidate.debug = value
+    })
     toast(value ? t('settings.messages.debug_enabled') : t('settings.messages.debug_disabled'))
   } catch {
+    debugMode.value = configStore.config.debug ?? false
     toast(t('settings.messages.save_failed'))
   }
 }
@@ -208,6 +210,7 @@ async function startConversion() {
 
   try {
     // ZIP 在 WebView 内直接解析：不落盘、不 fork CLI、不依赖 manager 版本
+    checkZipSize(file.size)
     const entries = await readZipEntries(await file.arrayBuffer())
     const { name, template, toml } = convertZipEntriesToTemplate(entries)
     convertedTemplate.value = template
@@ -232,8 +235,11 @@ async function saveConvertedTemplate() {
   if (!convertedTemplate.value) return
 
   try {
-    configStore.setTemplate(convertedTemplateName.value, convertedTemplate.value)
-    await configStore.saveConfig()
+    const name = convertedTemplateName.value.trim()
+    const template = convertedTemplate.value
+    await configStore.editConfig(() =>
+      configStore.setTemplate(name, template, { replace: true, create: true })
+    )
     toast(t('settings.messages.template_saved'))
     convertDialogVisible.value = false
   } catch (err) {

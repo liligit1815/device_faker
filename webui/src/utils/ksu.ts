@@ -63,6 +63,8 @@ const getPackagesInfoViaPm = pm.getPackagesInfo as unknown as (
   pkg: string[]
 ) => Promise<KernelSUPackageInfo[]>
 
+const developmentFiles = new Map<string, string>()
+
 /** 归一化后的条目：包名去掉 `@userId` 后缀，并补齐所属用户 ID。 */
 type PackageInfoEntry = KernelSUPackageInfo & { base: string; userId: number }
 
@@ -93,9 +95,15 @@ export async function execCommand(command: string): Promise<string> {
 }
 
 // 读取文件
-export async function readFile(path: string): Promise<string> {
+export async function readFile(path: string, maxBytes?: number): Promise<string> {
+  if (
+    maxBytes !== undefined &&
+    (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16 * 1024 * 1024)
+  )
+    throw new Error('Invalid file read limit')
   // 开发模式返回模拟数据
   if (import.meta.env?.DEV) {
+    if (developmentFiles.has(path)) return developmentFiles.get(path)!
     const { mockConfig, mockModuleProp } = await import('./mockData')
     if (path.includes('config.toml')) {
       return mockConfig
@@ -107,12 +115,20 @@ export async function readFile(path: string): Promise<string> {
   }
 
   // TODO(legacy-compat): io 接口不可用时回退 `cat`，兼容期结束后删除该分支
-  const content = io.support ? await readFileViaIo(path) : await execCommand(`cat ${path}`)
+  const content = io.support
+    ? await readFileViaIo(path, maxBytes)
+    : await execCommand(
+        maxBytes === undefined
+          ? `cat ${shellQuotePath(path)}`
+          : `head -c ${maxBytes + 1} ${shellQuotePath(path)}`
+      )
+  if (maxBytes !== undefined && new TextEncoder().encode(content).length > maxBytes)
+    throw new Error('文件超过读取大小限制')
   return content.trim()
 }
 
 /** 经 io 接口整读一个文件（base64 分块读出后按 UTF-8 解码）。 */
-async function readFileViaIo(path: string): Promise<string> {
+async function readFileViaIo(path: string, maxBytes?: number): Promise<string> {
   const reader = io.FileInputStream()
   const id = reader.open(path)
   if (!id) {
@@ -129,6 +145,8 @@ async function readFileViaIo(path: string): Promise<string> {
       const chunk = reader.read(id)
       if (!chunk) break
       binary += atob(chunk)
+      if (maxBytes !== undefined && binary.length > maxBytes)
+        throw new Error('文件超过读取大小限制')
     }
     return decodeBinaryUtf8(binary)
   } finally {
@@ -156,6 +174,10 @@ function encodeBase64Utf8(text: string): string {
 
 // 写入文件
 export async function writeFile(path: string, content: string): Promise<void> {
+  if (import.meta.env?.DEV) {
+    developmentFiles.set(path, content)
+    return
+  }
   // TODO(legacy-compat): io 接口不可用时回退 heredoc 脚本，兼容期结束后删除该分支
   if (!io.support) {
     await writeFileViaShell(path, content)

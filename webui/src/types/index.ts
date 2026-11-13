@@ -14,9 +14,16 @@ export interface CustomProps {
  * WebUI 表单只输入整数；该标记为手改 TOML 的写法，此处仅保证保存/同步时不被丢弃。
  */
 export type NumericSetting = number | '__DELETE__'
+export type SimSlotProfiles = Record<string, Record<string, string | number>>
+export interface RuntimeProfile {
+  [key: string]: string | number | string[] | SimSlotProfiles | undefined
+  sim_slots?: SimSlotProfiles
+}
 
 // 设备信息接口
 export interface DeviceInfo {
+  /** Process-local runtime options; absent values keep the real API result. */
+  runtime?: RuntimeProfile
   manufacturer?: string
   brand?: string
   model?: string
@@ -122,10 +129,23 @@ export interface OnlineTemplateCacheEntry<T> {
 
 // 配置文件接口
 export interface Config {
+  revision?: string
+  bindings?: Record<string, InstallationBinding>
   default_force_denylist_unmount?: boolean
   debug?: boolean
   templates?: Record<string, Template>
   apps?: AppConfig[]
+}
+
+export interface InstallationBinding {
+  uid: number
+  signers: string[]
+}
+
+export interface InstallationRecord extends InstallationBinding {
+  package: string
+  user: number
+  history: string[]
 }
 
 // 已安装应用接口

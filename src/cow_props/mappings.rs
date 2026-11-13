@@ -58,10 +58,3 @@ pub(super) fn is_build_area(path: &str) -> bool {
         || path.contains("build_vendor_prop")
         || path.contains("default_prop")
 }
-
-/// 路径是否命中 `hide_maps` 配置的模式。
-pub(super) fn path_is_hidden(path: &str, patterns: &[String]) -> bool {
-    patterns
-        .iter()
-        .any(|p| !p.is_empty() && path.contains(p.as_str()))
-}

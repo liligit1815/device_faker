@@ -1,5 +1,12 @@
+import { formNumber } from '../utils/configValidation.ts'
 import { inject, provide, ref, type InjectionKey, type Ref } from 'vue'
-import type { CustomProps, Template, AppConfig } from '../types'
+import type { CustomProps, Template, AppConfig, DeviceInfo } from '../types'
+import { gpuToForm, gpuFromForm, type GpuFormData } from '../utils/gpuForm'
+import { cpuToForm, cpuFromForm, type CpuFormData } from '../utils/cpuForm'
+import { locationToForm, locationFromForm, type LocationFormData } from '../utils/locationForm'
+import { networkToForm, networkFromForm, type NetworkFormData } from '../utils/networkForm'
+import { identityToForm, identityFromForm, type IdentityFormData } from '../utils/identityForm'
+import { simSlotsToForm, simSlotsFromForm, type SimSlotsFormData } from '../utils/simSlotForm'
 
 export const DEVICE_FAKER_FORM_KEY: InjectionKey<Ref<DeviceFakerFormData>> =
   Symbol('deviceFakerForm')
@@ -10,6 +17,13 @@ export interface CustomPropEntry {
 }
 
 export interface DeviceFakerFormData {
+  runtime: NonNullable<DeviceInfo['runtime']>
+  gpu: GpuFormData
+  cpu: CpuFormData
+  location: LocationFormData
+  network: NetworkFormData
+  identity: IdentityFormData
+  simSlots: SimSlotsFormData
   manufacturer: string
   brand: string
   model: string
@@ -57,6 +71,13 @@ function entriesToCustomProps(entries: CustomPropEntry[]): CustomProps {
 
 function createEmptyFormData(): DeviceFakerFormData {
   return {
+    runtime: {},
+    gpu: gpuToForm(),
+    cpu: cpuToForm(),
+    location: locationToForm(),
+    network: networkToForm(),
+    identity: identityToForm(),
+    simSlots: simSlotsToForm(),
     manufacturer: '',
     brand: '',
     model: '',
@@ -127,27 +148,8 @@ export function formDataToTemplate(formData: DeviceFakerFormData, base?: Templat
     delete template.security_patch
   }
 
-  if (formData.sdk_int) {
-    const sdkInt = Number(formData.sdk_int)
-    if (!isNaN(sdkInt)) {
-      template.sdk_int = sdkInt
-    } else {
-      delete template.sdk_int
-    }
-  } else {
-    delete template.sdk_int
-  }
-
-  if (formData.dpi) {
-    const dpi = Number(formData.dpi)
-    if (Number.isInteger(dpi) && dpi >= 120 && dpi <= 640) {
-      template.dpi = dpi
-    } else {
-      delete template.dpi
-    }
-  } else {
-    delete template.dpi
-  }
+  template.sdk_int = formNumber(formData.sdk_int, 'sdk_int')
+  template.dpi = formNumber(formData.dpi, 'dpi') as number | undefined
 
   if (formData.name) {
     template.name = formData.name
@@ -186,12 +188,32 @@ export function formDataToTemplate(formData: DeviceFakerFormData, base?: Templat
   }
 
   template.custom_props = entriesToCustomProps(formData.customProps)
+  template.runtime = simSlotsFromForm(
+    formData.simSlots,
+    identityFromForm(
+      formData.identity,
+      networkFromForm(
+        formData.network,
+        locationFromForm(
+          formData.location,
+          cpuFromForm(formData.cpu, gpuFromForm(formData.gpu, formData.runtime))
+        )
+      )
+    )
+  )
 
   return template
 }
 
 export function templateToFormData(template: Template): DeviceFakerFormData {
   return {
+    runtime: { ...(template.runtime || {}) },
+    gpu: gpuToForm(template.runtime),
+    cpu: cpuToForm(template.runtime),
+    location: locationToForm(template.runtime),
+    network: networkToForm(template.runtime),
+    identity: identityToForm(template.runtime),
+    simSlots: simSlotsToForm(template.runtime),
     manufacturer: template.manufacturer || '',
     brand: template.brand || '',
     model: template.model || '',
@@ -208,8 +230,8 @@ export function templateToFormData(template: Template): DeviceFakerFormData {
     incremental: template.incremental || '',
     security_patch: template.security_patch || '',
     android_version: template.android_version || '',
-    sdk_int: template.sdk_int ? String(template.sdk_int) : '',
-    dpi: template.dpi ? String(template.dpi) : '',
+    sdk_int: String(template.sdk_int ?? ''),
+    dpi: String(template.dpi ?? ''),
     characteristics: template.characteristics || '',
     force_denylist_unmount: template.force_denylist_unmount,
     companion_resetprop: template.companion_resetprop,
@@ -220,6 +242,13 @@ export function templateToFormData(template: Template): DeviceFakerFormData {
 
 export function appConfigToFormData(appConfig: AppConfig): DeviceFakerFormData {
   return {
+    runtime: { ...(appConfig.runtime || {}) },
+    gpu: gpuToForm(appConfig.runtime),
+    cpu: cpuToForm(appConfig.runtime),
+    location: locationToForm(appConfig.runtime),
+    network: networkToForm(appConfig.runtime),
+    identity: identityToForm(appConfig.runtime),
+    simSlots: simSlotsToForm(appConfig.runtime),
     manufacturer: appConfig.manufacturer || '',
     brand: appConfig.brand || '',
     model: appConfig.model || '',
@@ -236,8 +265,8 @@ export function appConfigToFormData(appConfig: AppConfig): DeviceFakerFormData {
     incremental: appConfig.incremental || '',
     security_patch: appConfig.security_patch || '',
     android_version: appConfig.android_version || '',
-    sdk_int: appConfig.sdk_int ? String(appConfig.sdk_int) : '',
-    dpi: appConfig.dpi ? String(appConfig.dpi) : '',
+    sdk_int: String(appConfig.sdk_int ?? ''),
+    dpi: String(appConfig.dpi ?? ''),
     characteristics: appConfig.characteristics || '',
     force_denylist_unmount: appConfig.force_denylist_unmount,
     companion_resetprop: appConfig.companion_resetprop,
@@ -248,6 +277,19 @@ export function appConfigToFormData(appConfig: AppConfig): DeviceFakerFormData {
 
 export function formDataToAppConfig(formData: DeviceFakerFormData, packageName: string): AppConfig {
   return {
+    runtime: simSlotsFromForm(
+      formData.simSlots,
+      identityFromForm(
+        formData.identity,
+        networkFromForm(
+          formData.network,
+          locationFromForm(
+            formData.location,
+            cpuFromForm(formData.cpu, gpuFromForm(formData.gpu, formData.runtime))
+          )
+        )
+      )
+    ),
     package: packageName,
     manufacturer: formData.manufacturer,
     brand: formData.brand,
@@ -265,14 +307,8 @@ export function formDataToAppConfig(formData: DeviceFakerFormData, packageName: 
     incremental: formData.incremental,
     security_patch: formData.security_patch,
     android_version: formData.android_version,
-    sdk_int: formData.sdk_int ? Number(formData.sdk_int) : undefined,
-    dpi:
-      formData.dpi &&
-      Number.isInteger(Number(formData.dpi)) &&
-      Number(formData.dpi) >= 120 &&
-      Number(formData.dpi) <= 640
-        ? Number(formData.dpi)
-        : undefined,
+    sdk_int: formNumber(formData.sdk_int, 'sdk_int'),
+    dpi: formNumber(formData.dpi, 'dpi') as number | undefined,
     characteristics: formData.characteristics,
     force_denylist_unmount: formData.force_denylist_unmount,
     companion_resetprop: formData.companion_resetprop,

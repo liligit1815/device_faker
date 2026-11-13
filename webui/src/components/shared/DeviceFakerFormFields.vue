@@ -1,14 +1,20 @@
 <template>
+  <p class="choice-hint">{{ t('choices.hint') }}</p>
   <div class="form-row">
     <el-form-item :label="t('templates.fields.manufacturer')">
-      <el-input
+      <ChoiceInput
         v-model="formData.manufacturer"
+        :options="manufacturers"
         :placeholder="t('templates.placeholders.manufacturer')"
       />
     </el-form-item>
 
     <el-form-item :label="t('templates.fields.brand')">
-      <el-input v-model="formData.brand" :placeholder="t('templates.placeholders.brand')" />
+      <ChoiceInput
+        v-model="formData.brand"
+        :options="brands"
+        :placeholder="t('templates.placeholders.brand')"
+      />
     </el-form-item>
   </div>
 
@@ -84,8 +90,9 @@
       </el-form-item>
 
       <el-form-item :label="t('templates.fields.android_version')">
-        <el-input
+        <ChoiceInput
           v-model="formData.android_version"
+          :options="androidVersions"
           :placeholder="t('templates.placeholders.android_version')"
         />
       </el-form-item>
@@ -111,8 +118,9 @@
   </el-collapse>
 
   <el-form-item :label="t('templates.fields.characteristics')">
-    <el-input
+    <ChoiceInput
       v-model="formData.characteristics"
+      :options="characteristics"
       :placeholder="t('templates.placeholders.characteristics')"
     />
   </el-form-item>
@@ -190,6 +198,11 @@
     </el-collapse-item>
   </el-collapse>
 
+  <GpuFormFields />
+  <CpuFormFields />
+  <LocationFormFields />
+  <NetworkFormFields />
+  <IdentityFormFields />
   <slot name="packages" />
 </template>
 
@@ -197,6 +210,13 @@
 import { ChevronDown, Plus, Trash } from '@lucide/vue'
 import { useI18n } from '../../utils/i18n'
 import { useDeviceFakerFormField } from '../../composables/useDeviceFakerForm'
+import ChoiceInput from './ChoiceInput.vue'
+import { brands, manufacturers, androidVersions, characteristics } from '../../utils/formChoices'
+import GpuFormFields from './GpuFormFields.vue'
+import CpuFormFields from './CpuFormFields.vue'
+import LocationFormFields from './LocationFormFields.vue'
+import NetworkFormFields from './NetworkFormFields.vue'
+import IdentityFormFields from './IdentityFormFields.vue'
 
 const formData = useDeviceFakerFormField()
 
@@ -225,6 +245,12 @@ function applySpecialValue(index: number, command: string) {
 </script>
 
 <style scoped>
+.choice-hint {
+  color: var(--text-secondary, #909399);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  margin: 0 0 1rem;
+}
 .form-row {
   display: flex;
   gap: 0.75rem;

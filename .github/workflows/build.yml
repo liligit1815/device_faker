@@ -1,145 +1,108 @@
-name: Build Device Faker Module
+name: Build Device Faker Ext Module
 
 on:
   workflow_dispatch:
   push:
     paths:
       - 'src/**'
-      - "Cargo.*"
-      - 'device_faker_cli/**'
+      - 'aidl/**'
+      - 'runtime/**'
+      - 'identity/**'
+      - 'third_party/**'
+      - 'host-tests/**'
+      - 'scripts/**'
+      - 'xtask/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - '.gitmodules'
       - 'module/**'
       - 'webui/**'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
       - 'src/**'
-      - "Cargo.*"
-      - 'device_faker_cli/**'
+      - 'aidl/**'
+      - 'runtime/**'
+      - 'identity/**'
+      - 'third_party/**'
+      - 'host-tests/**'
+      - 'scripts/**'
+      - 'xtask/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - '.gitmodules'
       - 'module/**'
       - 'webui/**'
       - '.github/workflows/build.yml'
 
+permissions:
+  contents: read
+
 jobs:
   build:
-    runs-on: ubuntu-latest
-    
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-      - name: Update module.prop version info
-        run: |
-          SHORT_HASH=$(git rev-parse --short HEAD)
-          TODAY=$(TZ='Asia/Shanghai' date +%Y%m%d)
-          RUN_NUMBER=${{ github.run_number }}
-          sed -i "s/^version=\(.*\)/version=\1 (${RUN_NUMBER}-${SHORT_HASH}-release)/" module/module.prop
-          sed -i "s/^versionCode=.*/versionCode=${TODAY}/" module/module.prop
-
-      - name: Setup Android NDK
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
+      - uses: nttld/setup-ndk@v1
+        id: ndk
         with:
           ndk-version: r30
-          add-to-path: true
+          add-to-path: false
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@nightly
         with:
-          components: rust-src
-          toolchain: nightly
+          components: clippy, rustfmt
           targets: aarch64-linux-android
-      
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+
+      - uses: actions/setup-node@v7
         with:
-          node-version: 'lts/*'
-          cache: 'npm'
+          node-version: '26'
+          cache: npm
           cache-dependency-path: webui/package-lock.json
-          
-      - name: Install build dependencies
-        run: |
-          sudo apt update
-          sudo apt install -y gcc-multilib
-          cargo install cargo-ndk --locked
 
-      - name: Type check webui
-        run: |
-          cd webui
-          npm ci
-          npm run type-check
-
-      - name: Build device_faker
-        run: |
-          cargo run --package xtask -- build -r
-
-      - name: Install UPX
+      - name: Prepare build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y upx
+          sudo apt-get install -y openjdk-21-jdk cmake ninja-build clang python3 unzip
+          echo 'JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64' >> "$GITHUB_ENV"
+          echo '/usr/lib/jvm/java-21-openjdk-amd64/bin' >> "$GITHUB_PATH"
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-36/android.jar" >> "$GITHUB_ENV"
+          echo "D8_JAR=$ANDROID_HOME/build-tools/36.0.0/lib/d8.jar" >> "$GITHUB_ENV"
+          echo "DF_LIBCXX_ROOT=$GITHUB_WORKSPACE/.tools/runtime/libcxx-r30" >> "$GITHUB_ENV"
+          bash scripts/prepare-runtime-deps.sh
 
-      - name: Upload artifact
+      - name: Check source and host behavior
+        run: |
+          cargo fmt --all --check
+          bash scripts/test-host.sh
+          cargo clippy --locked -p device-faker-host-tests -p xtask --all-targets -- -D warnings
+          bash scripts/test-native-host.sh
+          cd webui
+          npm ci
+          node --test tests/*.test.ts tests/*.test.cjs
+          npm run lint
+          npm run type-check
+
+      - name: Build and verify complete module
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          cargo run --locked --package xtask -- build -r
+          python3 scripts/test_package_integrity.py 'output/device_faker_ext-(release).zip'
+
+      - name: Compile SDK fixture and verify adapter isolation
+        run: |
+          bash scripts/build-google-probe.sh
+          python3 scripts/test-google-adapter.py artifacts/google-build/dex/classes.dex artifacts/probe/google-sdk-probe.dex
+
+      - name: Upload verified development package
         uses: actions/upload-artifact@v7
         with:
-          name: device_faker
-          path: module/
-      
-      - name: Upload
-        if: github.event_name == 'push'
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
-          MESSAGE_THREAD_ID: ${{ secrets.MESSAGE_THREAD_ID }}
-          COMMIT_MSG: ${{ github.event.head_commit.message }}
-          COMMIT_AUTHOR: ${{ github.event.head_commit.author.name }}
-          RUN_NUMBER: ${{ github.run_number }}
-          COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
-          WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          MEDIA_JSON=$(python3 - <<'PY'
-          import json
-          import os
-          import re
-
-          def escape_md2(value: str) -> str:
-              """Escape MarkdownV2 special characters in user-provided text."""
-              value = value.replace("\\", "\\\\")
-              return re.sub(r"([_*\[\]()~`>#+\-=|{}.!])", r"\\\1", value)
-
-          commit_msg = escape_md2(os.environ.get("COMMIT_MSG", ""))
-          author = escape_md2(os.environ.get("COMMIT_AUTHOR", ""))
-          run_number = escape_md2(os.environ.get("RUN_NUMBER", ""))
-          commit_url = os.environ.get("COMMIT_URL", "")
-          workflow_url = os.environ.get("WORKFLOW_URL", "")
-
-          # Only escape parentheses inside URLs for MarkdownV2 link syntax
-          commit_url_escaped = commit_url.replace(")", "\\)")
-          workflow_url_escaped = workflow_url.replace(")", "\\)")
-
-          caption = (
-              f"🚀 *Device\\_Faker Build \\#{run_number}*\n"
-              f"📋 *Build Info:*\n"
-              f"[Commit]({commit_url_escaped})\n"
-              f"📝 *Commit Message:*\n"
-              f"```\n{commit_msg}\n```\n"
-              f"by `{author}`\n\n"
-              f"🔗 [View Workflow]({workflow_url_escaped})"
-          )
-
-          media = [
-              {
-                  "type": "document",
-                  "media": "attach://file",
-                  "parse_mode": "MarkdownV2",
-                  "caption": caption,
-              }
-          ]
-
-          print(json.dumps(media))
-          PY
-          )
-
-          curl -v "https://api.telegram.org/bot${BOT_TOKEN}/sendMediaGroup" \
-            -F "chat_id=${CHAT_ID}" \
-            -F "message_thread_id=${MESSAGE_THREAD_ID}" \
-            -F "media=${MEDIA_JSON}" \
-            -F "file=@output/device_faker-(release).zip"
+          name: device_faker_ext-arm64
+          path: |
+            output/device_faker_ext-*.zip
+            output/device_faker_ext-*.zip.sha256
+          if-no-files-found: error

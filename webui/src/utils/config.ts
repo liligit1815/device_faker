@@ -1,12 +1,12 @@
-import type {
-  AppConfig,
-  Config,
-  CustomProps,
-  DeviceInfo,
-  NumericSetting,
-  Template,
-  TemplateMeta,
-} from '../types'
+import type { AppConfig, Config, DeviceInfo, Template, TemplateMeta } from '../types'
+import {
+  assertKeys,
+  DEVICE_KEYS,
+  DEVICE_STRING_KEYS,
+  TEMPLATE_KEYS,
+  numericSetting,
+  strictRuntime,
+} from './configValidation.ts'
 
 type UnknownRecord = Record<string, unknown>
 
@@ -22,10 +22,6 @@ function asOptionalString(value: unknown): string | undefined {
   return value.trim().length > 0 ? value : undefined
 }
 
-function asOptionalBoolean(value: unknown): boolean | undefined {
-  return typeof value === 'boolean' ? value : undefined
-}
-
 function asOptionalInteger(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
     return undefined
@@ -34,125 +30,58 @@ function asOptionalInteger(value: unknown): number | undefined {
   return value
 }
 
-/**
- * 数值型设置：整数照常归一化；TOML 手写的 `__DELETE__` 标记原样保留
- * （否则保存/同步配置时会静默丢掉该标记，见 docs/CONFIG.md「特殊标记值」）。
- */
-function asOptionalNumericSetting(value: unknown): NumericSetting | undefined {
-  if (value === '__DELETE__') {
-    return value
-  }
-
-  return asOptionalInteger(value)
-}
-
 function normalizePackages(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) {
-    return undefined
-  }
-
-  const packages = value.filter(
-    (item): item is string => typeof item === 'string' && item.trim().length > 0
-  )
-  return packages.length > 0 ? packages : undefined
+  if (value === undefined) return
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || !item.trim()))
+    throw new Error('packages: 必须是非空应用标识的数组')
+  return [...new Set(value as string[])]
 }
-
-function normalizeCustomProps(value: unknown): CustomProps | undefined {
-  if (!isRecord(value)) {
-    return undefined
-  }
-
-  const customProps: CustomProps = {}
-
-  for (const [key, entryValue] of Object.entries(value)) {
-    if (typeof entryValue !== 'string' || key.trim().length === 0) {
-      continue
-    }
-
-    customProps[key] = entryValue
-  }
-
-  return Object.keys(customProps).length > 0 ? customProps : undefined
-}
-
 function normalizeDeviceInfoFields(source: UnknownRecord): Partial<DeviceInfo> {
   const normalized: Partial<DeviceInfo> = {}
-
-  const manufacturer = asOptionalString(source.manufacturer)
-  if (manufacturer !== undefined) normalized.manufacturer = manufacturer
-
-  const brand = asOptionalString(source.brand)
-  if (brand !== undefined) normalized.brand = brand
-
-  const model = asOptionalString(source.model)
-  if (model !== undefined) normalized.model = model
-
-  const device = asOptionalString(source.device)
-  if (device !== undefined) normalized.device = device
-
-  const product = asOptionalString(source.product)
-  if (product !== undefined) normalized.product = product
-
-  const hardware = asOptionalString(source.hardware)
-  if (hardware !== undefined) normalized.hardware = hardware
-
-  const board = asOptionalString(source.board)
-  if (board !== undefined) normalized.board = board
-
-  const socModel = asOptionalString(source.soc_model)
-  if (socModel !== undefined) normalized.soc_model = socModel
-
-  const name = asOptionalString(source.name)
-  if (name !== undefined) normalized.name = name
-
-  const marketname = asOptionalString(source.marketname)
-  if (marketname !== undefined) normalized.marketname = marketname
-
-  const fingerprint = asOptionalString(source.fingerprint)
-  if (fingerprint !== undefined) normalized.fingerprint = fingerprint
-
-  const buildId = asOptionalString(source.build_id)
-  if (buildId !== undefined) normalized.build_id = buildId
-
-  const displayId = asOptionalString(source.display_id)
-  if (displayId !== undefined) normalized.display_id = displayId
-
-  const incremental = asOptionalString(source.incremental)
-  if (incremental !== undefined) normalized.incremental = incremental
-
-  const securityPatch = asOptionalString(source.security_patch)
-  if (securityPatch !== undefined) normalized.security_patch = securityPatch
-
-  const characteristics = asOptionalString(source.characteristics)
-  if (characteristics !== undefined) normalized.characteristics = characteristics
-
-  const androidVersion = asOptionalString(source.android_version)
-  if (androidVersion !== undefined) normalized.android_version = androidVersion
-
-  const sdkInt = asOptionalNumericSetting(source.sdk_int)
-  if (sdkInt !== undefined) normalized.sdk_int = sdkInt
-
-  const dpi = asOptionalInteger(source.dpi)
-  if (dpi !== undefined && dpi >= 120 && dpi <= 640) normalized.dpi = dpi
-
-  const customProps = normalizeCustomProps(source.custom_props)
-  if (customProps !== undefined) normalized.custom_props = customProps
-
-  const forceDenylistUnmount = asOptionalBoolean(source.force_denylist_unmount)
-  if (forceDenylistUnmount !== undefined) {
-    normalized.force_denylist_unmount = forceDenylistUnmount
+  for (const key of DEVICE_STRING_KEYS) {
+    const value = source[key]
+    if (value === undefined) continue
+    if (
+      typeof value !== 'string' ||
+      value.includes('\0') ||
+      new TextEncoder().encode(value).length > 4096
+    )
+      throw new Error(`${key}: 必须是有效字符串（最多 4096 字节）`)
+    if (value !== '') normalized[key] = value
   }
-
-  const companionResetprop = asOptionalBoolean(source.companion_resetprop)
-  if (companionResetprop !== undefined) {
-    normalized.companion_resetprop = companionResetprop
+  if (source.runtime !== undefined) normalized.runtime = strictRuntime(source.runtime)
+  normalized.sdk_int = numericSetting(source.sdk_int, 'sdk_int')
+  normalized.dpi = numericSetting(source.dpi, 'dpi') as number | undefined
+  if (source.custom_props !== undefined) {
+    if (!isRecord(source.custom_props)) throw new Error('custom_props: 必须是属性表')
+    normalized.custom_props = {}
+    for (const [key, value] of Object.entries(source.custom_props)) {
+      if (
+        !/^[A-Za-z0-9._-]{1,256}$/.test(key) ||
+        typeof value !== 'string' ||
+        value.includes('\0') ||
+        new TextEncoder().encode(value).length > 4096
+      )
+        throw new Error(`custom_props.${key}: 属性名称或值无效`)
+      if (key === 'ro.build.version.sdk' && value !== '__DELETE__') {
+        if (!/^\d+$/.test(value)) throw new Error('custom_props.ro.build.version.sdk: 必须是正整数')
+        numericSetting(Number(value), 'sdk_int')
+      }
+      normalized.custom_props[key] = value
+    }
   }
-
-  return normalized
+  for (const key of ['force_denylist_unmount', 'companion_resetprop'] as const) {
+    if (source[key] !== undefined && typeof source[key] !== 'boolean')
+      throw new Error(`${key}: 必须是布尔值`)
+    if (source[key] !== undefined) normalized[key] = source[key] as boolean
+  }
+  return Object.fromEntries(Object.entries(normalized).filter(([, value]) => value !== undefined))
 }
 
 export function sanitizeTemplate(input: unknown): Template {
-  const source = isRecord(input) ? input : {}
+  if (!isRecord(input)) throw new Error('模板必须是配置表')
+  const source = input
+  assertKeys(source, TEMPLATE_KEYS, 'template')
   const normalized: Template = {
     ...normalizeDeviceInfoFields(source),
   }
@@ -171,11 +100,13 @@ export function sanitizeTemplate(input: unknown): Template {
 }
 
 export function sanitizeAppConfig(input: unknown): AppConfig | null {
-  const source = isRecord(input) ? input : {}
+  if (!isRecord(input)) throw new Error('应用必须是配置表')
+  const source = input
+  assertKeys(source, [...DEVICE_KEYS, 'package'], 'app')
   const packageName = asOptionalString(source.package)
 
   if (!packageName) {
-    return null
+    throw new Error('package: 应用标识不能为空')
   }
 
   const normalized: AppConfig = {
@@ -187,7 +118,35 @@ export function sanitizeAppConfig(input: unknown): AppConfig | null {
 }
 
 export function sanitizeConfigForSave(input: Config): Config {
+  assertKeys(
+    input as UnknownRecord,
+    [
+      'revision',
+      'bindings',
+      'templates',
+      'apps',
+      'debug',
+      'default_force_denylist_unmount',
+      'default_hide_maps',
+    ],
+    'config'
+  )
+  for (const key of ['debug', 'default_force_denylist_unmount'] as const)
+    if (input[key] !== undefined && typeof input[key] !== 'boolean')
+      throw new Error(`${key}: 必须是布尔值`)
+  if (input.templates !== undefined && !isRecord(input.templates))
+    throw new Error('templates: 必须是配置表')
+  if (input.apps !== undefined && !Array.isArray(input.apps)) throw new Error('apps: 必须是数组')
+  validateInstallationMetadata(input)
   const normalized: Config = {}
+  if (input.revision !== undefined) normalized.revision = input.revision
+  if (input.bindings !== undefined)
+    normalized.bindings = Object.fromEntries(
+      Object.entries(input.bindings).map(([key, binding]) => [
+        key,
+        { uid: binding.uid, signers: [...binding.signers] },
+      ])
+    )
 
   if (input.default_force_denylist_unmount === true) {
     normalized.default_force_denylist_unmount = true
@@ -201,13 +160,16 @@ export function sanitizeConfigForSave(input: Config): Config {
     const templates = Object.entries(input.templates).reduce<Record<string, Template>>(
       (result, [name, template]) => {
         const templateName = name.trim()
-        if (!templateName) {
-          return result
-        }
+        if (!templateName || templateName !== name) throw new Error('模板名称不能为空或带首尾空白')
 
         const sanitizedTemplate = sanitizeTemplate(template)
         if (Object.keys(sanitizedTemplate).length > 0) {
-          result[templateName] = sanitizedTemplate
+          Object.defineProperty(result, templateName, {
+            value: sanitizedTemplate,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          })
         }
 
         return result
@@ -230,6 +192,7 @@ export function sanitizeConfigForSave(input: Config): Config {
     }
   }
 
+  installationTargets(normalized)
   return normalized
 }
 
@@ -314,6 +277,21 @@ export function mergeAppConfigWithExisting(
 export function extractTemplateMeta(input: unknown): TemplateMeta | undefined {
   const source = isRecord(input) ? input : {}
   const meta: TemplateMeta = {}
+  for (const key of ['version', 'author', 'description'])
+    if (
+      source[key] !== undefined &&
+      (typeof source[key] !== 'string' ||
+        new TextEncoder().encode(source[key] as string).length > 4096 ||
+        (source[key] as string).includes('\0'))
+    )
+      throw new Error(`${key}: 必须是字符串`)
+  if (
+    source.version_code !== undefined &&
+    (typeof source.version_code !== 'number' ||
+      !Number.isSafeInteger(source.version_code) ||
+      source.version_code < 0)
+  )
+    throw new Error('version_code: 必须是非负整数')
 
   const version = asOptionalString(source.version)
   if (version !== undefined) {
@@ -337,3 +315,4 @@ export function extractTemplateMeta(input: unknown): TemplateMeta | undefined {
 
   return Object.keys(meta).length > 0 ? meta : undefined
 }
+import { validateInstallationMetadata, installationTargets } from './installationIdentity.ts'
