@@ -28,8 +28,3 @@ __pycache__/
 docs/*.txt
 webui/auto-imports.d.ts
 webui/components.d.ts
-
-# Website (VitePress)
-website/node_modules/
-website/docs/.vitepress/dist/
-website/docs/.vitepress/cache/

@@ -36,8 +36,6 @@ python3 scripts/test_package_integrity.py 'output/device_faker_ext-(release).zip
 
 宿主权限测试需要 root 或无交互 sudo。普通 Android 应用注入必须另外在设备上验证；宿主测试与 Hook 注册计数不能替代手机读取值验收。
 
-## 发布
+## 模板转换工具
 
-源码提交应排除 `output/`、`artifacts/`、`target/`、`node_modules/`、生成的 WebUI、二进制、日志、设备配置和过期过程说明。产品 ZIP 与 SHA256 只作为 GitHub Release 附件。
-
-dev06 Release 保留已经安装并验证的原始 ZIP，其内部构建标识仍为开发时的 `4bff1ab-dirty`。发布标签对应整理后的源码；发布整理补充不依赖预编译文件的目录创建、CI 测试前安装依赖和当前文档，不更改运行期代码。重新编译的包应单独校验，不冒充同一份真机验收产物。
+WebUI 在本地解析 ZIP 和属性文本。开发时也可使用独立的 Rust 工具转换样本，在仓库根目录运行 `cargo run --locked --manifest-path device_faker_cli/Cargo.toml -- --help` 查看子命令。

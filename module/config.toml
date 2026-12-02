@@ -1,5 +1,4 @@
 # Device Faker Ext: starts with no application selected.
-# Original example presets are retained in examples/upstream-defaults.toml.
 debug = false
 default_force_denylist_unmount = false
 apps = []

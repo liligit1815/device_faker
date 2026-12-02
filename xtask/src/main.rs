@@ -146,10 +146,6 @@ fn build(release: bool, verbose: bool) -> Result<()> {
         Command::new("bash").arg("scripts/build-identity.sh"),
         "installation identity service build",
     )?;
-    // TODO(remove-cli): device_faker_cli 已不随模块打包（WebUI 的「ZIP/属性 → 模板」转换
-    // 已在 utils/propsToTemplate.ts 纯前端实现，模块运行期也不需要它）。仍保留 crate 作为
-    // 开发/排障用的命令行工具（`cargo run -p device_faker_cli -- ...`）。若确认无人再用，
-    // 可整 crate 删除并一并清掉本文件的 cli_bin_path()、AGENTS.md 的 CLI 说明。
 
     // Build WebUI first so that module/webroot/ exists before copying
     build_webui()?;

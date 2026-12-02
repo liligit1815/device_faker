@@ -6,3 +6,4 @@ scripts/**/*.sh text eol=lf
 *.rs text eol=lf
 *.toml text eol=lf
 runtime/** text eol=lf
+webui/** text=auto eol=lf
